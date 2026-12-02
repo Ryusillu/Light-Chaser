@@ -92,6 +92,13 @@ let currentGesture = "None";
 let currentGestureScore = 0;
 let gestureCandidate = "";
 let gestureCount = 0;
+let confirmedGesture = "";
+
+// 自定义 OK 手势（不属于模型自带的 7 类）
+const OK_FRAMES = 4;          // 连续几帧判定才生效
+const OK_COOLDOWN_MS = 1200;  // 两次切换之间的冷却
+let okStreak = 0;
+let lastOkAt = 0;
 
 // ---- 性能统计 ----
 let detectFps = 0;
@@ -130,6 +137,56 @@ let handFar = 0.09;  // 视为"手很远" → 最小光斑
 const SPAN_SMOOTH = 0.25;
 let smoothSpan = 0;
 
+// ============================================================
+//  新玩法 1：指一指 → 留下光痕
+// ============================================================
+let imprints = [];                 // { x, y, r, born, shape }
+const IMPRINT_LIFE = 2800;         // 毫秒，光痕寿命
+const IMPRINT_MAX = 90;            // 上限，防止越积越多
+const IMPRINT_GAP_MS = 55;         // 最快多少毫秒留一个
+const IMPRINT_MIN_DIST = 22;       // 移动超过多少像素才留新的
+let lastImprintAt = 0;
+
+// ============================================================
+//  新玩法 2：左右横扫 → 换背景底色
+// ============================================================
+const BG_PALETTE = [
+  { name: "墨黑", c: [0, 0, 0] },
+  { name: "深紫", c: [26, 14, 44] },
+  { name: "藏青", c: [10, 26, 42] },
+  { name: "藏蓝", c: [6, 18, 36] },
+  { name: "深红", c: [40, 9, 13] },
+];
+const CLOVER_BG = [9, 34, 20];     // 四叶草彩蛋专用：深绿
+let bgIndex = 0;
+let bgCurrent = [0, 0, 0];
+let bgTarget = [0, 0, 0];
+
+let swipeSamples = [];
+let lastSwipeAt = 0;
+
+// ============================================================
+//  新玩法 3：比赞 → 随机换个光斑形状
+// ============================================================
+const SHAPE_LIST = ["circle", "star", "crescent", "hexagon", "clover"];
+const SHAPE_LABELS = {
+  circle: "圆形",
+  star: "星形",
+  crescent: "月牙",
+  hexagon: "六边形",
+  clover: "四叶草",
+};
+const CLOVER_CHANCE = 0.08;        // 小彩蛋概率
+let currentShape = "circle";
+let cloverActive = false;
+let lastShapeSwitchAt = 0;
+
+// ============================================================
+//  HUD 浮动提示
+// ============================================================
+let toastText = "";
+let toastUntil = 0;
+
 // ---- 手势防抖 ----
 const GESTURE_FRAMES = 3; // 连续 3 次相同手势才生效
 
@@ -142,7 +199,7 @@ const FRAG_COUNT = 130;
 let fragments = [];
 
 // ---- DOM ----
-let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudPerfEl, overlayEl, startBtnEl, statusEl;
+let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl;
 
 // ============================================================
 //  setup
@@ -166,6 +223,7 @@ function cacheDomElements() {
   hudHandEl = document.getElementById("hudHand");
   hudGestureEl = document.getElementById("hudGesture");
   hudLightEl = document.getElementById("hudLight");
+  hudModeEl = document.getElementById("hudMode");
   hudPerfEl = document.getElementById("hudPerf");
   overlayEl = document.getElementById("overlay");
   startBtnEl = document.getElementById("startBtn");
@@ -432,17 +490,34 @@ function handleResults(results) {
     handPresent = true;
     lastHandAt = performance.now();
     lastLandmarks = lm;
-    currentGesture = gesture ? gesture.categoryName : "None";
+    const canned = gesture ? gesture.categoryName : "None";
+    currentGesture = canned;
     currentGestureScore = gesture ? gesture.score : 0;
 
+    // 模型自带的 7 类里没有 OK，这里用关键点自己判
+    if (isOkSign(lm)) {
+      currentGesture = "OK";
+      okStreak++;
+      if (okStreak >= OK_FRAMES && performance.now() - lastOkAt > OK_COOLDOWN_MS) {
+        lastOkAt = performance.now();
+        okStreak = 0;
+        cycleBackground();
+      }
+    } else {
+      okStreak = 0;
+    }
+
     updateFromLandmarks(lm);
-    applyGesture(currentGesture);
+    applyGesture(canned);
   } else {
     handPresent = false;
     currentGesture = "None";
     currentGestureScore = 0;
     gestureCandidate = "";
     gestureCount = 0;
+    confirmedGesture = "";
+    swipeSamples.length = 0;
+    okStreak = 0;
   }
 }
 
@@ -455,6 +530,9 @@ function updateFromLandmarks(lm) {
   const nx = usingMirror ? 1 - wrist.x : wrist.x;
   targetX = constrain(nx * width, 0, width);
   targetY = constrain(wrist.y * height, 0, height);
+
+  // 左右快速横扫 → 换背景
+  trackSwipe(nx);
 
   // 远近：手腕 → 中指根 的归一化距离（手掌在画面里越大 = 离镜头越近）
   const dx = lm[9].x - wrist.x;
@@ -470,25 +548,99 @@ function updateFromLandmarks(lm) {
   LightChaser.setLightTarget(targetX, targetY, targetRadius);
 }
 
+// 横扫识别（备用）：看最近 380ms 内手腕在横向上的位移
+function trackSwipe(nx) {
+  const now = performance.now();
+  swipeSamples.push({ x: nx, t: now });
+  while (swipeSamples.length > 2 && now - swipeSamples[0].t > 380) swipeSamples.shift();
+
+  if (now - lastSwipeAt < 1100 || swipeSamples.length < 3) return;
+
+  const first = swipeSamples[0];
+  const dx = nx - first.x;
+  const dt = now - first.t;
+  if (dt < 100 || dt > 380) return;
+  if (Math.abs(dx) < 0.22) return;
+
+  // 方向要一致，避免来回抖动误触发
+  const sign = Math.sign(dx);
+  for (let i = 1; i < swipeSamples.length; i++) {
+    if ((swipeSamples[i].x - swipeSamples[i - 1].x) * sign < -0.02) return;
+  }
+
+  lastSwipeAt = now;
+  swipeSamples.length = 0;
+  cycleBackground();
+}
+
 // 手势 → 开关灯（带防抖）
 function applyGesture(name) {
   if (name !== gestureCandidate) {
     gestureCandidate = name;
     gestureCount = 0;
+    confirmedGesture = "";
     return;
   }
   gestureCount++;
   if (gestureCount < GESTURE_FRAMES) return;
+  if (confirmedGesture === name) return; // 同一个手势按住不重复触发
 
-  if (name === "Closed_Fist") lightOn = false;
-  else if (name === "Open_Palm") lightOn = true;
+  confirmedGesture = name;
+  onGestureConfirmed(name);
+}
+
+// ============================================================
+//  自定义手势：OK
+//  模型自带的 7 类里没有 OK，用关键点判：
+//    ① 拇指尖(4) 与 食指尖(8) 靠得很近（相对手掌尺度）
+//    ② 中指 / 无名指 / 小指 至少两根是伸直状态
+// ============================================================
+function isOkSign(lm) {
+  if (!lm || lm.length < 21) return false;
+
+  const palm = Math.hypot(lm[9].x - lm[0].x, lm[9].y - lm[0].y);
+  if (palm < 1e-4) return false;
+
+  // ① 拇指尖 ↔ 食指尖
+  const dThumbIndex = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
+  if (dThumbIndex > palm * 0.55) return false;
+
+  // ② 中指 / 无名指 / 小指伸直
+  const tips = [12, 16, 20];
+  const pips = [10, 14, 18];
+  let extended = 0;
+  for (let i = 0; i < 3; i++) {
+    const tip = lm[tips[i]];
+    const pip = lm[pips[i]];
+    if (!tip || !pip) continue;
+    const dTip = Math.hypot(tip.x - lm[0].x, tip.y - lm[0].y);
+    const dPip = Math.hypot(pip.x - lm[0].x, pip.y - lm[0].y);
+    if (dTip > dPip * 1.12) extended++;
+  }
+  return extended >= 2;
+}
+
+// 手势确认后只触发一次
+function onGestureConfirmed(name) {
+  if (name === "Closed_Fist") {
+    lightOn = false;
+    toast("握拳 · 熄灯");
+  } else if (name === "Open_Palm") {
+    lightOn = true;
+    toast("摊掌 · 点亮");
+  } else if (name === "Thumb_Up") {
+    switchShape(false);
+  } else if (name === "Pointing_Up") {
+    toast("指一指 · 留下光痕");
+  }
 }
 
 // ============================================================
 //  draw
 // ============================================================
 function draw() {
-  background(0);
+  // 背景底色（可在深色之间平滑过渡）
+  updateBackground();
 
   // 1. 识别（只在有新帧时真正执行）
   maybeRecognize();
@@ -502,18 +654,23 @@ function draw() {
   lightRadius = lerp(lightRadius, targetRadius, EASE_RADIUS);
   lightPower = lerp(lightPower, lightOn ? 1 : 0, EASE_POWER);
 
-  // 4. 绘制
+  // 4. 指一指 → 留光痕
+  updateTrail();
+
+  // 5. 绘制
   blendMode(ADD);
+  drawImprints();
   drawFragments();
   if (lightPower > 0.01) drawLight(lightPower);
   blendMode(BLEND);
   drawVignette();
 
-  // 5. 预览骨架
+  // 6. 预览骨架
   drawPreviewSkeleton();
 
-  // 6. HUD
+  // 7. HUD + 浮动提示
   updateHUD();
+  drawToast();
 }
 
 function applyPointerInput() {
@@ -569,6 +726,15 @@ function keyPressed() {
     handFar = 0.09;
     smoothSpan = 0;
     targetRadius = RADIUS_DEFAULT;
+    return false;
+  }
+  // 手动试效果：S 换形状，B 换背景
+  if (key === "s" || key === "S") {
+    switchShape(true);
+    return false;
+  }
+  if (key === "b" || key === "B") {
+    cycleBackground();
     return false;
   }
   if (key === "m" || key === "M") {
@@ -666,6 +832,14 @@ function updateHUD() {
     hudLightEl.className = lightOn ? "on" : "off";
   }
 
+  if (hudModeEl) {
+    hudModeEl.textContent =
+      "光斑 " +
+      SHAPE_LABELS[currentShape] +
+      " · 背景 " +
+      (cloverActive ? "深绿" : BG_PALETTE[bgIndex].name);
+  }
+
   if (hudPerfEl) {
     hudPerfEl.textContent =
       Math.round(frameRate()) +
@@ -682,6 +856,7 @@ function updateHUD() {
 
 const GESTURE_LABELS = {
   None: "—",
+  OK: "OK",
   Closed_Fist: "握拳",
   Open_Palm: "摊掌",
   Pointing_Up: "食指",
@@ -729,7 +904,39 @@ const LightChaser = {
       hand: handPresent,
       gesture: currentGesture,
       gestureScore: currentGestureScore,
+      shape: currentShape,
+      clover: cloverActive,
+      background: BG_PALETTE[bgIndex].name,
+      imprints: imprints.length,
     };
+  },
+
+  // 形状：直接指定（circle / star / crescent / hexagon / clover）
+  setShape(name) {
+    if (SHAPE_LIST.indexOf(name) < 0) return false;
+    currentShape = name;
+    cloverActive = name === "clover";
+    bgTarget = (cloverActive ? CLOVER_BG : BG_PALETTE[bgIndex].c).slice();
+    return true;
+  },
+
+  // 随机换一个形状（等价于比赞）
+  cycleShape() {
+    switchShape(true);
+  },
+
+  // 背景：按序号切换（0 墨黑 / 1 深紫 / 2 藏青 / 3 藏蓝 / 4 深红）
+  setBackground(index) {
+    if (index < 0 || index >= BG_PALETTE.length) return false;
+    bgIndex = index;
+    if (!cloverActive) bgTarget = BG_PALETTE[bgIndex].c.slice();
+    return true;
+  },
+
+  cycleBackground,
+
+  getImprints() {
+    return imprints.length;
   },
 
   getStatus() {
@@ -880,8 +1087,10 @@ function drawFragments() {
     const d2 = dx * dx + dy * dy;
 
     if (d2 > r2) {
+      // ---- 光斑外：暗色，随开/关灯极轻微过渡 ----
       const a = lerp(10, 32, on);
-      fill(96, 94, 86, a);
+      if (cloverActive) fill(150, 168, 70, a * 1.1);
+      else fill(96, 94, 86, a);
       circle(f.x, f.y, f.size);
       continue;
     }
@@ -895,9 +1104,10 @@ function drawFragments() {
     if (alpha < 1) continue;
 
     const s = f.size * (1 + soft * 0.8);
-    const cr = 255;
-    const cg = lerp(232, 250, soft) + f.tint * 4;
-    const cb = lerp(186, 234, soft);
+    // 色温：中心偏暖白、边缘偏琥珀；四叶草彩蛋时整片换成嫩黄
+    const cr = cloverActive ? 236 : 255;
+    const cg = (cloverActive ? lerp(238, 250, soft) : lerp(232, 250, soft)) + f.tint * 4;
+    const cb = cloverActive ? lerp(136, 186, soft) : lerp(186, 234, soft);
 
     fill(cr, cg, cb, alpha);
     circle(f.x, f.y, s);
@@ -909,26 +1119,243 @@ function drawFragments() {
   }
 }
 
+// ============================================================
+//  光斑形状：多边形采样
+//  统一用「半径 + 中心」描述，方便同一套光晕分层复用
+// ============================================================
+function starPoints(R, cx, cy) {
+  const pts = [];
+  const spikes = 5;
+  const inner = R * 0.45;
+  for (let i = 0; i < spikes * 2; i++) {
+    const rr = i % 2 === 0 ? R : inner;
+    const a = -Math.PI / 2 + (i * Math.PI) / spikes;
+    pts.push([cx + rr * Math.cos(a), cy + rr * Math.sin(a)]);
+  }
+  return pts;
+}
+
+function hexPoints(R, cx, cy) {
+  const pts = [];
+  for (let i = 0; i < 6; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 3;
+    pts.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]);
+  }
+  return pts;
+}
+
+// 月牙 = 大圆减去（向右偏移的）小圆，用两段圆弧拼成一个闭合多边形
+function crescentPoints(R, cx, cy) {
+  const r2 = R * 0.78;
+  const d = R * 0.35;
+  const a = (d * d + R * R - r2 * r2) / (2 * d);
+  const h = Math.sqrt(Math.max(0, R * R - a * a));
+  const th = Math.atan2(h, a);      // 大圆上的交点角
+  const ph = Math.atan2(h, a - d);  // 小圆上的交点角
+  const pts = [];
+  const N = 40;
+
+  // 大圆：从 +th 逆时针扫到 -th（经过 π，也就是月牙的“背”）
+  for (let i = 0; i <= N; i++) {
+    const t = th + (Math.PI * 2 - 2 * th) * (i / N);
+    pts.push([cx + R * Math.cos(t), cy + R * Math.sin(t)]);
+  }
+  // 小圆：从 -ph 顺时针扫回 +ph（经过 π，也就是“凹”进去的那条边）
+  for (let i = 0; i <= N; i++) {
+    const t = -ph - (Math.PI * 2 - 2 * ph) * (i / N);
+    pts.push([cx + d + r2 * Math.cos(t), cy + r2 * Math.sin(t)]);
+  }
+  return pts;
+}
+
+// 画一层形状（rgb 为 [r,g,b]，alpha 单独给）
+function drawShape(kind, cx, cy, R, rgb, alpha) {
+  noStroke();
+  fill(rgb[0], rgb[1], rgb[2], alpha);
+
+  if (kind === "circle") {
+    ellipse(cx, cy, R * 2);
+    return;
+  }
+
+  // 四叶草：四个叶片斜着摆，中间留一点缝，才像草不像花
+  if (kind === "clover") {
+    const lobe = R * 0.52;
+    const off = R * 0.54;
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (i * Math.PI) / 2;
+      ellipse(cx + Math.cos(a) * off, cy + Math.sin(a) * off, lobe * 2);
+    }
+    return;
+  }
+
+  const pts =
+    kind === "star" ? starPoints(R, cx, cy)
+    : kind === "hexagon" ? hexPoints(R, cx, cy)
+    : crescentPoints(R, cx, cy);
+
+  beginShape();
+  for (let i = 0; i < pts.length; i++) vertex(pts[i][0], pts[i][1]);
+  endShape(CLOSE);
+}
+
+// ============================================================
+//  绘制柔光层
+//  圆形沿用原来的 5 层同心圆（叠出柔和渐变）；
+//  其它形状改成「圆形柔光晕 + 一层形状本体」，
+//  因为形状同心缩放会变成一圈圈"同心星环"，很难看。
+// ============================================================
+const SHAPE_SCALE = { circle: 1, star: 1, crescent: 1, hexagon: 1, clover: 0.72 };
+const SHAPE_ALPHA = { circle: 1, star: 1, crescent: 1, hexagon: 1, clover: 0.5 };
+
+const CIRCLE_LAYERS = [
+  { k: 3.0, a: 10, rgb: [255, 240, 200] },
+  { k: 2.0, a: 16, rgb: [255, 244, 208] },
+  { k: 1.35, a: 22, rgb: [255, 248, 220] },
+  { k: 0.85, a: 30, rgb: [255, 250, 232] },
+  { k: 0.45, a: 40, rgb: [255, 252, 240] },
+];
+
+const HALO_LAYERS = [
+  { k: 3.0, a: 6, rgb: [255, 236, 192] },
+  { k: 2.3, a: 8, rgb: [255, 238, 196] },
+  { k: 1.75, a: 10, rgb: [255, 242, 202] },
+  { k: 1.35, a: 12, rgb: [255, 246, 210] },
+  { k: 1.0, a: 15, rgb: [255, 248, 222] },
+  { k: 0.72, a: 18, rgb: [255, 250, 232] },
+  { k: 0.5, a: 22, rgb: [255, 252, 240] },
+];
+
 function drawLight(power) {
   noStroke();
-  const cx = lightX;
-  const cy = lightY;
-  const r = lightRadius;
 
-  fill(255, 240, 200, 10 * power);
-  circle(cx, cy, r * 3.0);
+  if (currentShape === "circle") {
+    for (let i = 0; i < CIRCLE_LAYERS.length; i++) {
+      const L = CIRCLE_LAYERS[i];
+      fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power);
+      ellipse(lightX, lightY, lightRadius * L.k * 2);
+    }
+    return;
+  }
 
-  fill(255, 244, 208, 16 * power);
-  circle(cx, cy, r * 2.0);
+  const s = SHAPE_SCALE[currentShape] || 1;
+  const dim = SHAPE_ALPHA[currentShape] || 1;
 
-  fill(255, 248, 220, 22 * power);
-  circle(cx, cy, r * 1.35);
+  // 柔光晕
+  const haloScale = currentShape === "clover" ? 0.78 : 1;
+  for (let i = 0; i < HALO_LAYERS.length; i++) {
+    const L = HALO_LAYERS[i];
+    fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power);
+    ellipse(lightX, lightY, lightRadius * L.k * haloScale * 2);
+  }
 
-  fill(255, 250, 232, 30 * power);
-  circle(cx, cy, r * 0.85);
+  // 形状本体
+  drawShape(currentShape, lightX, lightY, lightRadius * 0.85 * s, [255, 246, 214], 44 * power * dim);
+  drawShape(currentShape, lightX, lightY, lightRadius * 0.48 * s, [255, 252, 238], 32 * power * dim);
+}
 
-  fill(255, 252, 240, 40 * power);
-  circle(cx, cy, r * 0.45);
+// ============================================================
+//  光痕：指一指时在地面留下的淡淡印记，会自己化开
+// ============================================================
+function spawnImprint() {
+  const now = performance.now();
+  if (now - lastImprintAt < IMPRINT_GAP_MS) return;
+  const last = imprints.length ? imprints[imprints.length - 1] : null;
+  if (last && Math.hypot(lightX - last.x, lightY - last.y) < IMPRINT_MIN_DIST) return;
+
+  imprints.push({
+    x: lightX,
+    y: lightY,
+    r: Math.min(70, Math.max(12, lightRadius * 0.18)),
+    born: now,
+    shape: currentShape,
+  });
+  if (imprints.length > IMPRINT_MAX) imprints.shift();
+  lastImprintAt = now;
+}
+
+function drawImprints() {
+  const now = performance.now();
+  for (let i = imprints.length - 1; i >= 0; i--) {
+    const im = imprints[i];
+    const age = now - im.born;
+    if (age > IMPRINT_LIFE) {
+      imprints.splice(i, 1);
+      continue;
+    }
+    const k = 1 - age / IMPRINT_LIFE;
+    const a = 24 * k * k;
+    // 两层：外圈更淡、里圈稍实，边缘不至于像贴了一张圆片
+    drawShape(im.shape, im.x, im.y, im.r * 1.5, [255, 236, 194], a * 0.35);
+    drawShape(im.shape, im.x, im.y, im.r * 0.8, [255, 244, 210], a * 0.9);
+  }
+}
+
+function updateTrail() {
+  if (!handPresent || currentGesture !== "Pointing_Up") return;
+  spawnImprint();
+}
+
+// ============================================================
+//  背景底色：在深色之间平滑过渡
+// ============================================================
+function updateBackground() {
+  for (let i = 0; i < 3; i++) {
+    bgCurrent[i] += (bgTarget[i] - bgCurrent[i]) * 0.07;
+  }
+  background(bgCurrent[0], bgCurrent[1], bgCurrent[2]);
+}
+
+function cycleBackground() {
+  bgIndex = (bgIndex + 1) % BG_PALETTE.length;
+  if (!cloverActive) {
+    bgTarget = BG_PALETTE[bgIndex].c.slice();
+  }
+  toast("背景 · " + BG_PALETTE[bgIndex].name);
+}
+
+// ============================================================
+//  形状切换（比赞触发；S 键也能手动试）
+// ============================================================
+function switchShape(force) {
+  const now = performance.now();
+  if (!force && now - lastShapeSwitchAt < 450) return;
+  lastShapeSwitchAt = now;
+
+  const pool = SHAPE_LIST.filter((s) => s !== currentShape && s !== "clover");
+  let next = pool[Math.floor(Math.random() * pool.length)];
+  if (currentShape !== "clover" && Math.random() < CLOVER_CHANCE) next = "clover";
+
+  currentShape = next;
+  cloverActive = currentShape === "clover";
+  bgTarget = (cloverActive ? CLOVER_BG : BG_PALETTE[bgIndex].c).slice();
+
+  toast(
+    cloverActive
+      ? "四叶草 · 好运！"
+      : "光斑 · " + SHAPE_LABELS[currentShape]
+  );
+}
+
+// ============================================================
+//  画布上的浮动提示
+// ============================================================
+function toast(text) {
+  toastText = text;
+  toastUntil = performance.now() + 1500;
+}
+
+function drawToast() {
+  const now = performance.now();
+  if (now >= toastUntil) return;
+  const k = Math.min(1, (toastUntil - now) / 400);
+  push();
+  textAlign(CENTER, CENTER);
+  textSize(15);
+  noStroke();
+  fill(255, 240, 200, 230 * k);
+  text(toastText, width / 2, height - 64);
+  pop();
 }
 
 function drawVignette() {
