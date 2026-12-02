@@ -191,6 +191,30 @@
     }
 
     #cam-overlay.visible { display: block; }
+
+    /* ---------- 手机竖屏：HUD 与预览缩小，避免折行和遮挡 ---------- */
+    @media (max-width: 640px) {
+      #hud {
+        top: 12px;
+        right: 12px;
+        font-size: 9.5px;
+        letter-spacing: 0.08em;
+        line-height: 1.7;
+      }
+      #hud .dim { font-size: 8.5px; }
+
+      #cam-preview,
+      #cam-overlay {
+        width: 120px;
+        height: 90px;
+        right: 12px;
+        bottom: 12px;
+      }
+
+      .title { letter-spacing: 0.18em; }
+      .hint-list { font-size: 11.5px; line-height: 2; }
+      #status { max-width: 88vw; }
+    }
   </style>
 </head>
 <body>

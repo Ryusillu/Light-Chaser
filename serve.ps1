@@ -47,9 +47,9 @@ Write-Host "    根目录: $Root"
 Write-Host "    关掉这个窗口即停止" -ForegroundColor DarkGray
 Write-Host ""
 
-function Send-Bytes($res, [byte[]]$bytes, [string]$type) {
+function Send-Bytes($res, [byte[]]$bytes, [string]$type, [string]$cache = "public, max-age=86400") {
   $res.ContentType = $type
-  $res.Headers.Add("Cache-Control", "no-cache")
+  $res.Headers.Add("Cache-Control", $cache)
   $res.ContentLength64 = $bytes.Length
   $res.OutputStream.Write($bytes, 0, $bytes.Length)
   $res.Close()
@@ -79,22 +79,26 @@ while ($listener.IsListening) {
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
       $res.StatusCode = 404
       $msg = [System.Text.Encoding]::UTF8.GetBytes("404 Not Found: $rel")
-      Send-Bytes $res $msg "text/plain; charset=utf-8"
+      Send-Bytes $res $msg "text/plain; charset=utf-8" "no-cache"
       continue
     }
 
     $ext = [System.IO.Path]::GetExtension($full).ToLowerInvariant()
     $type = if ($mime.ContainsKey($ext)) { $mime[$ext] } else { "application/octet-stream" }
 
+    # HTML 不缓存（改完刷新就生效），其余资源缓存 1 天：23 MB 只在第一次下载
+    $cache = if ($ext -eq ".html" -or $ext -eq ".htm") { "no-cache" } else { "public, max-age=86400" }
+
     if ($req.HttpMethod -eq "HEAD") {
       $res.ContentType = $type
+      $res.Headers.Add("Cache-Control", $cache)
       $res.ContentLength64 = 0
       $res.Close()
       continue
     }
 
     $bytes = [System.IO.File]::ReadAllBytes($full)
-    Send-Bytes $res $bytes $type
+    Send-Bytes $res $bytes $type $cache
   } catch {
     try {
       $res.StatusCode = 500

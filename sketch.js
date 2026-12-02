@@ -63,6 +63,10 @@ let detectInterval = 2;
 const DETECT_INTERVAL_MIN = 1;
 const DETECT_INTERVAL_MAX = 4;
 
+// 首次加载要下载 ~23 MB（WASM 14.7 + 模型 8.4）。
+// 本地秒开，但走公网 / 手机 4G 时可能很慢，所以给足 3 分钟。
+const MODEL_LOAD_TIMEOUT_MS = 300000;
+
 // ---- 识别器状态 ----
 let recognizer = null;
 let modelReady = false;
@@ -168,10 +172,24 @@ function cacheDomElements() {
   statusEl = document.getElementById("status");
 }
 
+let statusBase = "";
+
 function setStatus(text, isError) {
   if (!statusEl) return;
+  statusBase = text;
   statusEl.textContent = text;
   statusEl.className = isError ? "error" : "";
+}
+
+// 加载期间在状态文字后面追加"已 N 秒"，让人知道没有卡死。
+// 公网首次加载要下载 23 MB，不显示计时很容易被误判为挂了。
+function startLoadTicker() {
+  const t0 = performance.now();
+  return setInterval(() => {
+    const s = Math.round((performance.now() - t0) / 1000);
+    if (s < 1 || !statusEl) return;
+    statusEl.textContent = statusBase + "（已 " + s + " 秒）";
+  }, 400);
 }
 
 function hideOverlay() {
@@ -207,9 +225,19 @@ async function startCamera() {
     if (!video.videoWidth) throw new Error("摄像头没有输出画面（videoWidth = 0）");
 
     // ---------- 2. 本地模型 ----------
-    setStatus("正在加载手势模型（gesture_recognizer.task）…");
+    const conn = navigator.connection;
+    if (conn && /(^|-)2g$|^3g$/.test(conn.effectiveType || "")) {
+      setStatus("网络较慢（" + conn.effectiveType + "），首次需下载约 23 MB，请耐心等…");
+    } else {
+      setStatus("正在加载手势模型（首次约需下载 23 MB）…");
+    }
     const t0 = performance.now();
-    await withTimeout(loadGestureModel(), 45000, "加载手势模型");
+    const ticker = startLoadTicker();
+    try {
+      await withTimeout(loadGestureModel(), MODEL_LOAD_TIMEOUT_MS, "加载手势模型");
+    } finally {
+      clearInterval(ticker);
+    }
     modelLoadMs = Math.round(performance.now() - t0);
 
     // ---------- 2.5 预热 ----------
@@ -251,7 +279,10 @@ async function startCamera() {
     const overlayCanvas = document.getElementById("cam-overlay");
     if (overlayCanvas) overlayCanvas.classList.remove("visible");
 
-    if (startBtnEl) startBtnEl.disabled = false;
+    if (startBtnEl) {
+      startBtnEl.disabled = false;
+      startBtnEl.textContent = "重试";
+    }
     if (hudEl) hudEl.classList.add("visible");
     setStatus("启动失败：" + startError + "（已切到鼠标模式）", true);
     console.error("[Light Chaser] 启动失败：", err);
@@ -276,12 +307,15 @@ async function loadGestureModel() {
   for (const src of MP_SOURCES) {
     let stage = "运行时脚本";
     try {
+      setStatus("正在加载运行时（" + src.label + "）…");
       const mod = await import(src.module);
 
       stage = "WASM 运行时";
+      setStatus("正在初始化 WASM 运行时…");
       const vision = await mod.FilesetResolver.forVisionTasks(src.wasm);
 
       stage = "手势模型";
+      setStatus("正在加载推理内核与模型（约 23 MB）…");
       const build = (delegate) =>
         mod.GestureRecognizer.createFromOptions(vision, {
           baseOptions: { modelAssetPath: MODEL_PATH, delegate },
