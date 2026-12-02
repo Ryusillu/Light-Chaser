@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Light Chaser · 手势聚光灯</title>
 
-  <!-- CDN: p5.js + ml5.js -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
-  <script src="https://unpkg.com/ml5@1/dist/ml5.min.js"></script>
+  <!-- 内联 SVG 图标：省掉一次 favicon 404 请求 -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='9' fill='%23ffe9a8'/></svg>" />
+
+  <!-- 绘图：p5.js（本地文件，不再依赖 CDN） -->
+  <script src="vendor/p5.min.js"></script>
 
   <style>
     :root {
@@ -47,7 +49,7 @@
       justify-content: center;
       gap: 28px;
       background: radial-gradient(circle at 50% 45%, #14120c 0%, #000 65%);
-      transition: opacity 0.8s ease, visibility 0.8s ease;
+      transition: opacity 0.9s ease, visibility 0.9s ease;
     }
 
     #overlay.hidden {
@@ -75,6 +77,22 @@
       line-height: 1.9;
     }
 
+    .hint-list {
+      font-size: 12.5px;
+      letter-spacing: 0.12em;
+      color: #6e6a5d;
+      line-height: 2.1;
+      text-align: center;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .hint-list b {
+      color: #b8b09a;
+      font-weight: 500;
+    }
+
     #startBtn {
       appearance: none;
       cursor: pointer;
@@ -100,21 +118,18 @@
       opacity: 0.65;
     }
 
-    .hint-list {
-      font-size: 12.5px;
-      letter-spacing: 0.12em;
-      color: #6e6a5d;
-      line-height: 2.1;
-      text-align: center;
+    #status {
+      min-height: 18px;
       margin: 0;
-      padding: 0;
-      list-style: none;
+      font-size: 11.5px;
+      letter-spacing: 0.14em;
+      color: #8a8474;
+      text-align: center;
+      max-width: 80vw;
+      line-height: 1.8;
     }
 
-    .hint-list b {
-      color: #b8b09a;
-      font-weight: 500;
-    }
+    #status.error { color: #d99a7c; }
 
     /* ---------- 状态提示（右上角） ---------- */
     #hud {
@@ -129,39 +144,59 @@
       line-height: 1.9;
       pointer-events: none;
       opacity: 0;
-      transition: opacity 0.6s ease;
+      transition: opacity 0.8s ease;
     }
 
     #hud.visible { opacity: 1; }
     #hud .on  { color: #cfe8b0; }
     #hud .off { color: #7a6a5a; }
+    #hud .dim { color: #5b574c; font-size: 10.5px; }
 
-                /* ---------- 摄像头实时预览（右下角 160×120，与视频 4:3 同比例） ---------- */
-                        #cam-preview {
+    /* ---------- 摄像头实时预览（右下角 160×120，与视频 4:3 同比例） ---------- */
+    #cam-preview {
       position: fixed;
       right: 20px;
       bottom: 20px;
       width: 160px;
       height: 120px;
       z-index: 6;
-      object-fit: cover;         /* 视频铺满预览窗口，不变形 */
+      object-fit: cover;
       border: 1px solid rgba(255, 233, 168, 0.25);
       border-radius: 8px;
       box-shadow: 0 0 18px rgba(0, 0, 0, 0.6);
-      pointer-events: none;      /* 不干扰画布上的手势/鼠标操作 */
-      /* 不做 CSS 镜像：与 ml5 handPose flipped:false 的模型输入画面保持一致，
-         镜像效果统一在 sketch.js 的画布映射中处理 */
-      display: none;             /* 摄像头启动成功后才显示 */
+      pointer-events: none;
+      display: none;
       background: #000;
     }
 
+    /* 镜像预览：和光斑的镜像映射保持一致（M 键可切换） */
+    #cam-preview.mirror { transform: scaleX(-1); }
+
     #cam-preview.visible { display: block; }
+
+    /* 关键点骨架：单独一层 2D canvas，盖在视频上方（p5 画布在视频下面，盖不住） */
+    #cam-overlay {
+      position: fixed;
+      top: auto;   /* 覆盖全局 canvas 规则的 inset: 0 */
+      left: auto;
+      right: 20px;
+      bottom: 20px;
+      width: 160px;
+      height: 120px;
+      z-index: 7;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 233, 168, 0.25);
+      pointer-events: none;
+      display: none;
+    }
+
+    #cam-overlay.visible { display: block; }
   </style>
 </head>
 <body>
   <!-- p5 会自动创建全屏 canvas -->
 
-  <!-- 启动遮罩：必须由用户点击才能申请摄像头（浏览器安全策略） -->
+  <!-- 启动遮罩：摄像头权限必须由用户点击触发 -->
   <div id="overlay">
     <h1 class="title">Light Chaser</h1>
     <p class="subtitle">用你的手，照亮这片黑暗</p>
@@ -169,17 +204,21 @@
     <ul class="hint-list">
       <li><b>移动手</b> · 光斑跟随</li>
       <li><b>靠近 / 远离</b> · 光斑放大 / 缩小</li>
-      <li><b>握拳</b> 熄灭聚光灯 &nbsp;·&nbsp; <b>摊开手掌</b> 点亮聚光灯</li>
+      <li><b>握拳</b> 熄灭 · <b>摊开手掌</b> 点亮</li>
     </ul>
+    <p id="status">识别引擎：MediaPipe Gesture Recognizer · 本地模型 gesture_recognizer.task</p>
   </div>
 
   <!-- 运行状态 -->
   <div id="hud">
     <div id="hudHand">○ 未检测到手</div>
+    <div id="hudGesture">手势 —</div>
     <div id="hudLight" class="on">● 灯光：开</div>
+    <div id="hudPerf" class="dim">—</div>
   </div>
 
   <video id="cam-preview" muted playsinline></video>
+  <canvas id="cam-overlay" width="320" height="240"></canvas>
 
   <script src="sketch.js"></script>
 </body>
