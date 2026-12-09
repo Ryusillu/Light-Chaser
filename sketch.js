@@ -212,6 +212,7 @@ function setup() {
 
   loadSettings();
   loadStoryImages();
+  loadMainBackground();
   initObjects(); initSpecials();
   cacheDomElements();
   wireSettingsUI();
@@ -703,7 +704,10 @@ function draw() {
     updateTrail();
     updateSpecials();
 
-    // 先把整个场景画出来（图形本身是亮的、有颜色的）
+    // 最底层：老墙背景（被遮罩压住，只有光斑扫过才看得见）
+    drawMainBackground();
+
+    // 然后把整个场景画出来（图形本身是亮的、有颜色的）
     drawObjects();
     drawSpecialShapes(t);
 
@@ -2006,6 +2010,23 @@ const STORY_IMG_PATHS = {
   light: CLD_BASE + "/" + CLD_TX + "/v1796807394/ccb4fc73c17036e1930f206a76d67155.webp",
   forest: CLD_BASE + "/" + CLD_TX + "/v1796807394/95ae6d3121fd9e40624c7fd9cdb587cc.webp",
 };
+// 主界面最底层的墙面背景（Cloudinary webp，同样走变换参数压暗做旧）
+const MAIN_BG_URL =
+  CLD_BASE + "/" + CLD_TX + "/v1796818229/7a887cbde49de06bb7862b5d786358fc.webp";
+let mainBgImage = null;
+
+function loadMainBackground() {
+  loadImage(
+    MAIN_BG_URL,
+    (img) => {
+      mainBgImage = img;
+    },
+    () => {
+      /* 失败就保持纯色 */
+    }
+  );
+}
+
 let storyImages = {};
 
 function loadStoryImages() {
@@ -2144,6 +2165,14 @@ function drawStorySand(now, col) {
     strokeWeight(p.s * (0.6 + k * 0.7));
     point(p.x, p.y);
   }
+}
+
+function drawMainBackground() {
+  if (!mainBgImage) return;
+  const s = Math.max(width / mainBgImage.width, height / mainBgImage.height);
+  const w = mainBgImage.width * s;
+  const h = mainBgImage.height * s;
+  image(mainBgImage, (width - w) / 2, (height - h) / 2, w, h);
 }
 
 function drawStoryBackdrop() {
