@@ -197,7 +197,7 @@ const MOUSE_TAKEOVER_MS = 1500;
 // ---- 碎片系统 ----
 
 // ---- DOM ----
-let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl, storyBtnEl;
+let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl, storyBtnEl, gearBtnEl;
 
 // ============================================================
 //  setup
@@ -210,17 +210,17 @@ function setup() {
   lightY = targetY = height / 2;
   lightRadius = targetRadius = RADIUS_DEFAULT;
 
+  loadSettings();
   initObjects(); initSpecials();
   cacheDomElements();
+  wireSettingsUI();
+  applySettings();
 
   if (startBtnEl) startBtnEl.addEventListener("click", startCamera);
   if (storyBtnEl) {
     storyBtnEl.addEventListener("click", () => {
-      if (story || unlocked.light) return;
-      openStory("light", () => {
-        unlocked.light = true;
-        checkAllUnlocked();
-      });
+      Sfx.play("click");
+      openLightStory();
     });
   }
 }
@@ -236,6 +236,7 @@ function cacheDomElements() {
   startBtnEl = document.getElementById("startBtn");
   statusEl = document.getElementById("status");
   storyBtnEl = document.getElementById("storyBtn");
+  gearBtnEl = document.getElementById("gearBtn");
 }
 
 let statusBase = "";
@@ -338,8 +339,8 @@ async function startCamera() {
         `输入 ${video.videoWidth}×${video.videoHeight}`
     );
 
-    // 先讲一段开场，再放人进主界面
-    openStory("intro");
+    // 先讲一段开场，再放人进主界面（自由模式或已通关则跳过）
+    if (settings.storyMode && !allStoriesUnlocked()) openStory("intro");
   } catch (err) {
     starting = false;
     started = false;
@@ -651,7 +652,8 @@ function onGestureConfirmed(name) {
     lightOn = true;
     toast("摊掌 · 点亮");
   } else if (name === "Thumb_Up") {
-    switchShape(false);
+    if (lightStoryAvailable()) openLightStory();
+    else switchShape(false);
   } else if (name === "Pointing_Up") {
     toast("指一指 · 留下光痕");
   } else if (name === "Victory") {
@@ -939,12 +941,7 @@ function updateHUD() {
   }
 
   if (storyBtnEl) {
-    const show =
-      scene === "kaleido" &&
-      !story &&
-      !unlocked.light &&
-      performance.now() - kaleidoEnterAt > KALEIDO_BTN_DELAY;
-    storyBtnEl.classList.toggle("visible", show);
+    storyBtnEl.classList.toggle("visible", lightStoryAvailable());
   }
 
   if (hudPerfEl) {
@@ -1192,7 +1189,8 @@ let objects = [];
 
 function initObjects() {
   objects = [];
-  for (let i = 0; i < OBJ_COUNT; i++) objects.push(makeObject(true));
+  const count = settings.perf ? 24 : OBJ_COUNT;
+  for (let i = 0; i < count; i++) objects.push(makeObject(true));
 }
 
 function makeObject(spread) {
@@ -1480,7 +1478,7 @@ function initSand() {
   grains = [];
   resetSandStrokes();
   // 均匀铺一层"沙床"，每粒沙有自己的家，被拨开后会被拉回去
-  const step = 26;
+  const step = settings.perf ? 34 : 26;
   for (let y = 0; y < height; y += step) {
     for (let x = 0; x < width; x += step) {
       const hx = x + random(-6, 6);
@@ -1698,10 +1696,12 @@ function drawCatchScene(dt) {
         catchScore++;
         catchHeld = null;
         spawnTarget();
+        Sfx.play("catch");
 
         if (catchScore >= CATCH_STORY_SCORE && !unlocked.forest && !story) {
           openStory("forest", () => {
             unlocked.forest = true;
+            saveProgress();
             checkAllUnlocked();
           });
         }
@@ -1753,6 +1753,170 @@ function drawCatchScene(dt) {
   fill(238, 232, 252, 215);
   text("抓住 " + catchScore, width / 2, 24);
   pop();
+}
+
+// ============================================================
+//  设置（存在 localStorage 里）
+// ============================================================
+const SETTINGS_KEY = "lightchaser-settings-v1";
+const PROGRESS_KEY = "lightchaser-progress-v1";
+
+const settings = {
+  music: 0.7,
+  sfx: 0.7,
+  storyMode: true,
+  mirror: true,
+  preview: true,
+  hud: true,
+  perf: false,
+};
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    Object.keys(settings).forEach((k) => {
+      if (typeof raw[k] === typeof settings[k]) settings[k] = raw[k];
+    });
+  } catch (e) {
+    /* 忽略损坏的存档 */
+  }
+  try {
+    const p = JSON.parse(localStorage.getItem(PROGRESS_KEY) || "{}");
+    unlocked.sand = !!p.sand;
+    unlocked.light = !!p.light;
+    unlocked.forest = !!p.forest;
+    finaleShown = !!p.finale;
+  } catch (e) {
+    /* 忽略 */
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch (e) {
+    /* 隐私模式下可能写不了，忽略 */
+  }
+}
+
+function saveProgress() {
+  try {
+    localStorage.setItem(
+      PROGRESS_KEY,
+      JSON.stringify({
+        sand: unlocked.sand,
+        light: unlocked.light,
+        forest: unlocked.forest,
+        finale: finaleShown,
+      })
+    );
+  } catch (e) {
+    /* 忽略 */
+  }
+}
+
+function applySettings() {
+  usingMirror = settings.mirror;
+  syncMirrorClass();
+
+  if (hudEl) hudEl.classList.toggle("settings-hidden", !settings.hud);
+  if (video) video.classList.toggle("settings-hidden", !settings.preview);
+  const camOv = document.getElementById("cam-overlay");
+  if (camOv) camOv.classList.toggle("settings-hidden", !settings.preview);
+
+  Music.setVolume(settings.music);
+  Sfx.setVolume(settings.sfx);
+
+  if (!settings.storyMode && story) closeStory();
+}
+
+function wireSettingsUI() {
+  const byId = (id) => document.getElementById(id);
+  const gear = byId("gearBtn");
+  const panel = byId("settingsPanel");
+  if (!gear || !panel) return;
+
+  gear.addEventListener("click", () => {
+    panel.classList.toggle("hidden");
+    Sfx.play("click");
+  });
+
+  const musicInput = byId("setMusic");
+  const sfxInput = byId("setSfx");
+  const storyInput = byId("setStory");
+  const mirrorInput = byId("setMirror");
+  const previewInput = byId("setPreview");
+  const hudInput = byId("setHud");
+  const perfInput = byId("setPerf");
+
+  musicInput.value = Math.round(settings.music * 100);
+  sfxInput.value = Math.round(settings.sfx * 100);
+  storyInput.checked = settings.storyMode;
+  mirrorInput.checked = settings.mirror;
+  previewInput.checked = settings.preview;
+  hudInput.checked = settings.hud;
+  perfInput.checked = settings.perf;
+
+  musicInput.addEventListener("input", () => {
+    settings.music = musicInput.value / 100;
+    applySettings();
+    saveSettings();
+  });
+
+  sfxInput.addEventListener("input", () => {
+    settings.sfx = sfxInput.value / 100;
+    applySettings();
+    saveSettings();
+  });
+
+  storyInput.addEventListener("change", () => {
+    settings.storyMode = storyInput.checked;
+    applySettings();
+    saveSettings();
+    Sfx.play("click");
+  });
+
+  mirrorInput.addEventListener("change", () => {
+    settings.mirror = mirrorInput.checked;
+    applySettings();
+    saveSettings();
+  });
+
+  previewInput.addEventListener("change", () => {
+    settings.preview = previewInput.checked;
+    applySettings();
+    saveSettings();
+  });
+
+  hudInput.addEventListener("change", () => {
+    settings.hud = hudInput.checked;
+    applySettings();
+    saveSettings();
+  });
+
+  perfInput.addEventListener("change", () => {
+    settings.perf = perfInput.checked;
+    applySettings();
+    saveSettings();
+    initObjects();
+    if (scene === "sand") initSand();
+  });
+
+  byId("setReset").addEventListener("click", () => {
+    unlocked.sand = false;
+    unlocked.light = false;
+    unlocked.forest = false;
+    finaleShown = false;
+    saveProgress();
+    Sfx.play("click");
+    toast("探险进度已重置");
+    panel.classList.add("hidden");
+  });
+
+  byId("setClose").addEventListener("click", () => {
+    panel.classList.add("hidden");
+    Sfx.play("click");
+  });
 }
 
 // ============================================================
@@ -1823,6 +1987,7 @@ const unlocked = { sand: false, light: false, forest: false };
 let finaleShown = false;
 
 function openStory(key, onClose) {
+  if (!settings.storyMode) return;
   const def = STORIES[key];
   if (!def) return;
 
@@ -1848,6 +2013,8 @@ function openStory(key, onClose) {
     onClose: onClose || null,
   };
 
+  Sfx.play("unlock");
+  if (gearBtnEl) gearBtnEl.classList.add("gear-hidden");
   if (hudEl) hudEl.style.opacity = "0";
   if (storyBtnEl) storyBtnEl.classList.remove("visible");
   if (video && video.classList) video.classList.remove("visible");
@@ -1859,6 +2026,7 @@ function closeStory() {
   const s = story;
   story = null;
   if (hudEl) hudEl.style.opacity = "";
+  if (gearBtnEl) gearBtnEl.classList.remove("gear-hidden");
   if (started) {
     if (video && video.classList) video.classList.add("visible");
     const camOv = document.getElementById("cam-overlay");
@@ -1938,10 +2106,31 @@ function allStoriesUnlocked() {
   return unlocked.sand && unlocked.light && unlocked.forest;
 }
 
+// 万花筒里待够时间后，"光之国的故事"才算可读（点击 / 比赞都行）
+function lightStoryAvailable() {
+  return (
+    settings.storyMode &&
+    !unlocked.light &&
+    !story &&
+    scene === "kaleido" &&
+    performance.now() - kaleidoEnterAt > KALEIDO_BTN_DELAY
+  );
+}
+
+function openLightStory() {
+  if (!lightStoryAvailable()) return;
+  openStory("light", () => {
+    unlocked.light = true;
+    saveProgress();
+    checkAllUnlocked();
+  });
+}
+
 function checkAllUnlocked() {
   if (finaleShown || !allStoriesUnlocked()) return;
   finaleShown = true;
-  setTimeout(() => openStory("finale"), 800);
+  saveProgress();
+  setTimeout(() => openStory("finale", () => saveProgress()), 800);
 }
 
 // ------------------------------------------------------------
@@ -1974,9 +2163,11 @@ function trackSandStrokes() {
   if (dir !== sandDir) {
     if (sandDir !== 0 && sandAcc > width * 0.1) {
       sandStrokes++;
+      Sfx.play("stroke");
       if (sandStrokes >= 3) {
         openStory("sand", () => {
           unlocked.sand = true;
+          saveProgress();
           checkAllUnlocked();
         });
         return;

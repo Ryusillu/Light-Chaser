@@ -248,6 +248,127 @@
     .story-btn:hover {
       background: rgba(255, 233, 168, 0.14);
     }
+
+    /* ---------- 设置 ---------- */
+    #gearBtn {
+      position: fixed;
+      left: 18px;
+      bottom: 18px;
+      z-index: 20;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 233, 168, 0.28);
+      background: rgba(10, 10, 9, 0.55);
+      color: #d9c79a;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.25s ease, transform 0.25s ease, opacity 0.25s ease;
+      backdrop-filter: blur(4px);
+    }
+
+    #gearBtn:hover {
+      background: rgba(255, 233, 168, 0.14);
+      transform: rotate(30deg);
+    }
+
+    #settingsPanel {
+      position: fixed;
+      left: 18px;
+      bottom: 66px;
+      z-index: 21;
+      width: 268px;
+      padding: 18px 18px 14px;
+      border-radius: 14px;
+      background: rgba(10, 10, 9, 0.94);
+      border: 1px solid rgba(255, 233, 168, 0.18);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+      color: #c9bd9c;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      backdrop-filter: blur(8px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    #settingsPanel.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+    }
+
+    #settingsPanel h2 {
+      margin: 0 0 12px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.3em;
+      color: #e8cf9a;
+      text-transform: uppercase;
+    }
+
+    .set-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 11px 0;
+    }
+
+    .set-row span {
+      white-space: nowrap;
+    }
+
+    .set-row input[type="range"] {
+      width: 118px;
+      accent-color: #d9b26f;
+      background: transparent;
+    }
+
+    .set-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: #d9b26f;
+      cursor: pointer;
+    }
+
+    .set-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .set-actions button {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 233, 168, 0.25);
+      background: rgba(255, 233, 168, 0.06);
+      color: #d9c79a;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+
+    .set-actions button:hover {
+      background: rgba(255, 233, 168, 0.16);
+    }
+
+    /* 设置里关掉的东西 */
+    #cam-preview.settings-hidden,
+    #cam-overlay.settings-hidden {
+      display: none !important;
+    }
+
+    #hud.settings-hidden {
+      opacity: 0 !important;
+    }
+
+    #gearBtn.gear-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
   </style>
 </head>
 <body>
@@ -282,8 +403,48 @@
   <video id="cam-preview" muted playsinline></video>
   <canvas id="cam-overlay" width="320" height="240"></canvas>
 
-  <!-- 万花筒里游满 5 秒后浮现 -->
-  <button id="storyBtn" class="story-btn">光之国的故事</button>
+  <!-- 万花筒里游满 5 秒后浮现（比赞也能触发） -->
+  <button id="storyBtn" class="story-btn">光之国的故事 · 比赞</button>
+
+  <!-- 设置 -->
+  <button id="gearBtn" title="设置">⚙</button>
+  <div id="settingsPanel" class="hidden">
+    <h2>设置</h2>
+
+    <div class="set-row">
+      <span>音乐音量</span>
+      <input type="range" id="setMusic" min="0" max="100" value="70" />
+    </div>
+    <div class="set-row">
+      <span>音效音量</span>
+      <input type="range" id="setSfx" min="0" max="100" value="70" />
+    </div>
+    <div class="set-row">
+      <span>故事模式</span>
+      <input type="checkbox" id="setStory" checked />
+    </div>
+    <div class="set-row">
+      <span>镜像画面</span>
+      <input type="checkbox" id="setMirror" checked />
+    </div>
+    <div class="set-row">
+      <span>摄像头预览</span>
+      <input type="checkbox" id="setPreview" checked />
+    </div>
+    <div class="set-row">
+      <span>状态信息</span>
+      <input type="checkbox" id="setHud" checked />
+    </div>
+    <div class="set-row">
+      <span>性能模式</span>
+      <input type="checkbox" id="setPerf" />
+    </div>
+
+    <div class="set-actions">
+      <button id="setReset">重置进度</button>
+      <button id="setClose">关闭</button>
+    </div>
+  </div>
 
   <script src="audio.js"></script>
   <script src="sketch.js"></script>

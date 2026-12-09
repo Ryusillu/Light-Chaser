@@ -25,6 +25,7 @@ const Music = (() => {
   let nextTime = 0;
   let muted = false;
   let started = false;
+  let volume = 0.7;   // 0~1，由设置面板控制
 
   // bpm / root(midi) / scale(半音) / pad(相对 root 的和弦音) / 音色参数
   const MOODS = {
@@ -66,6 +67,7 @@ const Music = (() => {
   };
 
   const mtof = (n) => 440 * Math.pow(2, (n - 69) / 12);
+  const MASTER = 0.18;
 
   function makeImpulse(seconds, decay) {
     const rate = ctx.sampleRate;
@@ -136,7 +138,7 @@ const Music = (() => {
     timer = setInterval(scheduler, 120);
     started = true;
 
-    master.gain.setTargetAtTime(muted ? 0 : 0.18, ctx.currentTime, 2.2);
+    master.gain.setTargetAtTime(muted ? 0 : MASTER * volume, ctx.currentTime, 2.2);
     noiseGain.gain.setTargetAtTime(mood.noise * (muted ? 0 : 1), ctx.currentTime, 2.0);
   }
 
@@ -275,7 +277,7 @@ const Music = (() => {
         mood = MOODS[moodName];
         const t = ctx.currentTime;
         master.gain.cancelScheduledValues(t);
-        master.gain.setTargetAtTime(muted ? 0 : 0.18, t, 0.5);
+        master.gain.setTargetAtTime(muted ? 0 : MASTER * volume, t, 0.5);
         if (noiseGain) noiseGain.gain.setTargetAtTime(mood.noise * (muted ? 0 : 1), t, 0.6);
       }, 450);
     },
@@ -284,7 +286,7 @@ const Music = (() => {
       if (ctx) {
         const t = ctx.currentTime;
         master.gain.cancelScheduledValues(t);
-        master.gain.setTargetAtTime(muted ? 0 : 0.18, t, 0.15);
+        master.gain.setTargetAtTime(muted ? 0 : MASTER * volume, t, 0.15);
         if (noiseGain) noiseGain.gain.setTargetAtTime(muted ? 0 : mood.noise, t, 0.2);
       }
       return muted;
@@ -300,6 +302,106 @@ const Music = (() => {
     },
     state() {
       return ctx ? ctx.state : "none";
+    },
+    setVolume(v) {
+      volume = Math.max(0, Math.min(1, v));
+      if (ctx && !muted) {
+        master.gain.setTargetAtTime(MASTER * volume, ctx.currentTime, 0.08);
+      }
+    },
+    getVolume() {
+      return volume;
+    },
+    getContext() {
+      return ctx;
+    },
+  };
+})();
+
+// ============================================================
+//  Sfx —— 几个很短的音效：点击 / 抓取 / 擦沙 / 解锁
+//  刻意做得很轻，不抢背景音乐
+// ============================================================
+const Sfx = (() => {
+  let ctx = null;
+  let bus = null;
+  let volume = 0.7;
+
+  function ensure() {
+    if (ctx) return;
+    ctx = Music.getContext();
+    if (!ctx) return;
+    bus = ctx.createGain();
+    bus.gain.value = volume;
+    bus.connect(ctx.destination);
+  }
+
+  function tone(freq, start, dur, type, gain, slideTo) {
+    const o = ctx.createOscillator();
+    o.type = type || "sine";
+    o.frequency.setValueAtTime(freq, start);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, start + dur);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(gain, start + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+    o.connect(g);
+    g.connect(bus);
+    o.start(start);
+    o.stop(start + dur + 0.05);
+  }
+
+  function noise(start, dur, gain, freq) {
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filt = ctx.createBiquadFilter();
+    filt.type = "bandpass";
+    filt.frequency.value = freq || 900;
+    filt.Q.value = 0.8;
+
+    const g = ctx.createGain();
+    g.gain.value = gain;
+
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(bus);
+    src.start(start);
+  }
+
+  function play(name) {
+    ensure();
+    if (!ctx || !bus || volume <= 0.001) return;
+    const t = ctx.currentTime + 0.01;
+
+    if (name === "click") {
+      tone(760, t, 0.07, "sine", 0.06);
+    } else if (name === "catch") {
+      tone(620, t, 0.16, "sine", 0.1, 980);
+      tone(980, t + 0.07, 0.14, "sine", 0.05);
+    } else if (name === "stroke") {
+      noise(t, 0.22, 0.1, 700);
+    } else if (name === "unlock") {
+      tone(523.25, t, 0.7, "sine", 0.09);
+      tone(783.99, t + 0.18, 0.9, "sine", 0.06);
+    }
+  }
+
+  return {
+    play,
+    setVolume(v) {
+      volume = Math.max(0, Math.min(1, v));
+      if (bus && ctx) bus.gain.setTargetAtTime(volume, ctx.currentTime, 0.05);
+    },
+    getVolume() {
+      return volume;
     },
   };
 })();
