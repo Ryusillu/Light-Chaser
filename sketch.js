@@ -211,6 +211,7 @@ function setup() {
   lightRadius = targetRadius = RADIUS_DEFAULT;
 
   loadSettings();
+  loadStoryImages();
   initObjects(); initSpecials();
   cacheDomElements();
   wireSettingsUI();
@@ -1341,6 +1342,13 @@ function updateSpecials() {
   if (hoveredSpecial) {
     if (hoveredSpecial.def.key !== lastHoverKey) {
       lastHoverKey = hoveredSpecial.def.key;
+      emitSparkles(
+        hoveredSpecial.x,
+        hoveredSpecial.y + hoveredSpecial.r * 2.1,
+        34,
+        hoveredSpecial.def.color,
+        14
+      );
       toast("比耶进入「" + hoveredSpecial.def.title + "」");
     }
   } else {
@@ -1923,8 +1931,8 @@ function wireSettingsUI() {
 //  叙事层
 //  开场、三段世界往事、结局，都是同一套"黑幕 + 金色文字 + 浮尘"的呈现
 // ============================================================
-const CHAR_MS = 62;          // 每个字浮现的间隔
-const STORY_HOLD_MS = 4200;  // 文字全部浮现后停留多久自动继续
+const LINE_MS = 1250;        // 每行文字落下的间隔
+const STORY_HOLD_MS = 5200;  // 最后一行落定后停留多久自动继续
 
 const STORIES = {
   intro: {
@@ -1982,6 +1990,32 @@ const STORIES = {
   },
 };
 
+// 故事背景图：全部是 Cloudinary 上的 webp 链接，
+// 压暗 / 做旧通过 Cloudinary 的变换参数在 URL 里做（e_brightness, w_, f_webp）
+const CLD_BASE = "https://res.cloudinary.com/bok0xgti/image/upload";
+const CLD_TX = "e_brightness:-48,w_1600,q_auto:good,f_webp";
+const STORY_IMG_PATHS = {
+  intro: CLD_BASE + "/" + CLD_TX + "/v1796807394/06f805eaa8e13ad41433456a89df0dcd.webp",
+  sand: CLD_BASE + "/" + CLD_TX + "/v1796807394/b8876fd21b4e5f756995ac420fb48825.webp",
+  light: CLD_BASE + "/" + CLD_TX + "/v1796807394/ccb4fc73c17036e1930f206a76d67155.webp",
+  forest: CLD_BASE + "/" + CLD_TX + "/v1796807394/95ae6d3121fd9e40624c7fd9cdb587cc.webp",
+};
+let storyImages = {};
+
+function loadStoryImages() {
+  Object.keys(STORY_IMG_PATHS).forEach((key) => {
+    loadImage(
+      STORY_IMG_PATHS[key],
+      (img) => {
+        storyImages[key] = img;
+      },
+      () => {
+        /* 加载失败就退回纯黑 */
+      }
+    );
+  });
+}
+
 let story = null;
 const unlocked = { sand: false, light: false, forest: false };
 let finaleShown = false;
@@ -2008,12 +2042,20 @@ function openStory(key, onClose) {
     key,
     def,
     t0: performance.now(),
-    total: def.lines.reduce((n, l) => n + l.length, 0),
+    sand: [],
+    spawned: 0,
     specks,
     onClose: onClose || null,
   };
 
   Sfx.play("unlock");
+
+  // 开场遮罩可能还在 0.9s 的淡出里，直接收掉，别透在故事后面
+  if (overlayEl) {
+    overlayEl.classList.add("hidden");
+    overlayEl.style.display = "none";
+  }
+
   if (gearBtnEl) gearBtnEl.classList.add("gear-hidden");
   if (hudEl) hudEl.style.opacity = "0";
   if (storyBtnEl) storyBtnEl.classList.remove("visible");
@@ -2035,13 +2077,107 @@ function closeStory() {
   if (s && s.onClose) s.onClose();
 }
 
-// 点一下：先跳到全文，再点一下关闭
+// 点一下：把剩下的行一次放完，再点一下关闭
 function advanceStory() {
   if (!story) return;
-  const full = story.total * CHAR_MS;
+  const lastStart = Math.max(0, story.def.lines.length - 1) * LINE_MS;
   const elapsed = performance.now() - story.t0;
-  if (elapsed < full) story.t0 = performance.now() - full;
+  if (elapsed < lastStart + 400) story.t0 = performance.now() - lastStart - 400;
   else closeStory();
+}
+
+// ------------------------------------------------------------
+//  叙事文字：淡金色字浮现，同时从上方倾泻细沙
+// ------------------------------------------------------------
+function storySize() {
+  return width < 640 ? 15 : 19;
+}
+
+function storyLineY(i, size, count) {
+  const lineH = size * 2.15;
+  const totalH = count * lineH;
+  return height / 2 - totalH / 2 + lineH / 2 + 8 + i * lineH;
+}
+
+// 一行文字出现时，从上方撒下一把沙
+function spawnLineSand(i) {
+  const size = storySize();
+  const cy = storyLineY(i, size, story.def.lines.length);
+  const halfW = Math.min(width * 0.42, 340);
+  const now = performance.now();
+
+  for (let k = 0; k < 130; k++) {
+    story.sand.push({
+      x: width / 2 + random(-halfW, halfW),
+      y: cy - size * 0.6 - random(10, 180),
+      vx: random(-0.22, 0.22),
+      vy: random(0.45, 1.5),
+      s: random(0.9, 2.6),
+      born: now,
+      life: random(900, 1700),
+      ph: random(TWO_PI),
+    });
+  }
+}
+
+function drawStorySand(now, col) {
+  const arr = story.sand;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const p = arr[i];
+    const age = now - p.born;
+    if (age > p.life) {
+      arr.splice(i, 1);
+      continue;
+    }
+    p.vy += 0.012;
+    p.x += p.vx + Math.sin(age / 420 + p.ph) * 0.18;
+    p.y += p.vy;
+
+    const k = 1 - age / p.life;
+    stroke(col[0], col[1], col[2], 215 * k);
+    strokeWeight(p.s * (0.6 + k * 0.7));
+    point(p.x, p.y);
+  }
+}
+
+function drawStoryBackdrop() {
+  const key = story.key === "finale" ? "intro" : story.key;
+  const img = storyImages[key];
+
+  if (!img) {
+    noStroke();
+    fill(0, 0, 0, 252);
+    rect(0, 0, width, height);
+    return;
+  }
+
+  // cover 铺满
+  const s = Math.max(width / img.width, height / img.height);
+  const w = img.width * s;
+  const h = img.height * s;
+  image(img, (width - w) / 2, (height - h) / 2, w, h);
+
+  // 再压一层暗 + 一点暖色，让文字读得清
+  noStroke();
+  fill(0, 0, 0, 58);
+  rect(0, 0, width, height);
+  fill(40, 28, 16, 22);
+  rect(0, 0, width, height);
+
+  drawVignette();
+
+  // 文字区域再压暗一点，保证可读
+  const ctx = drawingContext;
+  const R = Math.max(width, height) * 0.62;
+  const g = ctx.createRadialGradient(
+    width / 2, height / 2, R * 0.12,
+    width / 2, height / 2, R
+  );
+  g.addColorStop(0, "rgba(0,0,0,0.46)");
+  g.addColorStop(0.55, "rgba(0,0,0,0.26)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, width, height);
 }
 
 function drawStory() {
@@ -2049,59 +2185,66 @@ function drawStory() {
 
   const now = performance.now();
   const col = story.def.color;
+  const elapsed = now - story.t0;
+  const lines = story.def.lines;
+  const size = storySize();
+  const lastStart = Math.max(0, lines.length - 1) * LINE_MS;
 
-  noStroke();
-  fill(0, 0, 0, 252);
-  rect(0, 0, width, height);
+  drawStoryBackdrop();
 
-  // 浮尘：像被一束光照着的沙
+  // 背景浮尘：像被一束光照着的沙
   const drift = story.key === "sand" ? 1.5 : 0.45;
   for (let i = 0; i < story.specks.length; i++) {
-    const p = story.specks[i];
-    p.x += p.vx * drift + Math.sin(now / 2600 + p.phase) * 0.12;
-    p.y += p.vy * drift;
-    if (p.x < -10) p.x = width + 10;
-    if (p.x > width + 10) p.x = -10;
-    if (p.y < -10) p.y = height + 10;
-    if (p.y > height + 10) p.y = -10;
-    fill(col[0], col[1], col[2], p.a * 0.45);
-    circle(p.x, p.y, p.s);
+    const s = story.specks[i];
+    s.x += s.vx * drift + Math.sin(now / 2600 + s.phase) * 0.12;
+    s.y += s.vy * drift;
+    if (s.x < -10) s.x = width + 10;
+    if (s.x > width + 10) s.x = -10;
+    if (s.y < -10) s.y = height + 10;
+    if (s.y > height + 10) s.y = -10;
+    fill(col[0], col[1], col[2], s.a * 0.3);
+    circle(s.x, s.y, s.s);
   }
 
-  // 逐字浮现
-  const elapsed = now - story.t0;
-  let shown = Math.floor(elapsed / CHAR_MS);
-  const size = width < 640 ? 15 : 19;
-  const lineH = size * 2.15;
-  const totalH = story.def.lines.length * lineH;
+  // 逐行出现：文字淡入，同时撒一把沙
+  const active = Math.min(lines.length, Math.floor(elapsed / LINE_MS) + 1);
+  while (story.spawned < active) {
+    spawnLineSand(story.spawned);
+    story.spawned++;
+  }
 
   push();
-  textAlign(CENTER, TOP);
+  textAlign(CENTER, CENTER);
   textSize(size);
-  let y = height / 2 - totalH / 2 + 8;
-
-  for (let i = 0; i < story.def.lines.length; i++) {
-    const line = story.def.lines[i];
-    const n = Math.max(0, Math.min(shown, line.length));
-    shown -= line.length;
-    if (n > 0) {
-      fill(col[0], col[1], col[2], 234);
-      text(line.slice(0, n), width / 2, y);
-    }
-    y += lineH;
-    if (shown <= 0) break;
-  }
-
-  if (elapsed > story.total * CHAR_MS + 600) {
-    fill(col[0], col[1], col[2], 110 + 55 * Math.sin(now / 620));
-    textSize(11);
-    text("轻触 / 空格 继续", width / 2, height - 56);
+  for (let i = 0; i < lines.length; i++) {
+    const lt = elapsed - i * LINE_MS;
+    if (lt < 0) break;
+    if (!lines[i]) continue;
+    const a = 232 * constrain(lt / 500, 0, 1);
+    const yy = storyLineY(i, size, lines.length);
+    fill(0, 0, 0, a * 0.55);
+    text(lines[i], width / 2 + 1.5, yy + 1.5);
+    fill(col[0], col[1], col[2], a);
+    text(lines[i], width / 2, yy);
   }
   pop();
 
-  if (elapsed > story.total * CHAR_MS + STORY_HOLD_MS) closeStory();
-}
+  blendMode(ADD);
+  drawStorySand(now, col);
+  blendMode(BLEND);
 
+  if (elapsed > lastStart + 1500) {
+    push();
+    noStroke();
+    textAlign(CENTER, BOTTOM);
+    textSize(11);
+    fill(col[0], col[1], col[2], 110 + 55 * Math.sin(now / 620));
+    text("轻触 / 空格 继续", width / 2, height - 46);
+    pop();
+  }
+
+  if (elapsed > lastStart + STORY_HOLD_MS) closeStory();
+}
 function allStoriesUnlocked() {
   return unlocked.sand && unlocked.light && unlocked.forest;
 }
@@ -2464,13 +2607,53 @@ function switchShape(force) {
 // ============================================================
 //  画布上的浮动提示
 // ============================================================
+// 小粒子：给浮动提示一点"撒出来"的感觉
+let sparkles = [];
+
+function emitSparkles(x, y, spread, color, n) {
+  for (let i = 0; i < n; i++) {
+    sparkles.push({
+      x: x + random(-spread, spread),
+      y: y + random(-6, 6),
+      vx: random(-0.5, 0.5),
+      vy: random(-1.5, -0.25),
+      born: performance.now(),
+      life: random(700, 1400),
+      s: random(0.8, 2.2),
+      color: color || [255, 236, 190],
+    });
+  }
+}
+
+function drawSparkles(now) {
+  for (let i = sparkles.length - 1; i >= 0; i--) {
+    const s = sparkles[i];
+    const age = now - s.born;
+    if (age > s.life) {
+      sparkles.splice(i, 1);
+      continue;
+    }
+    s.x += s.vx;
+    s.y += s.vy;
+    s.vy += 0.012;
+    const k = 1 - age / s.life;
+    fill(s.color[0], s.color[1], s.color[2], 160 * k);
+    circle(s.x, s.y, s.s * (0.6 + k * 0.8));
+  }
+}
+
 function toast(text) {
   toastText = text;
   toastUntil = performance.now() + 1500;
+  emitSparkles(width / 2, height - 64, 92, [255, 236, 190], 18);
 }
 
 function drawToast() {
   const now = performance.now();
+  blendMode(ADD);
+  noStroke();
+  drawSparkles(now);
+  blendMode(BLEND);
   if (now >= toastUntil) return;
   const k = Math.min(1, (toastUntil - now) / 400);
   push();
