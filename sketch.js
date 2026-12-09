@@ -2812,75 +2812,171 @@ function drawSoundScene(dt) {
 }
 
 // ------------------------------------------------------------
-//  石之国：手张开 → 碎石散开；握拳 → 归位复原
+//  石之国：一座石山，比赞一点一点把石头凿下来，握拳再拼回去
 // ------------------------------------------------------------
-const STONE_COUNT = 64;
-let stoneShards = [];
+//  石之国：一座石山，比赞一点一点把石头凿下来，握拳再拼回去
+// ------------------------------------------------------------
+const STONE_ROWS = 10;
+let stoneBlocks = [];
+let stoneDust = [];
+let stoneCollapse = 0;
+let stoneProfile = [];   // 每一行山体的左右边界，用来画轮廓和排石头
+
+function mountainHalfWidth(rowT) {
+  // 底宽顶窄，叠一点起伏，别是完美的三角形
+  const base = lerp(0.34, 0.045, Math.pow(rowT, 0.82));
+  const wobble =
+    Math.sin(rowT * 5.2) * 0.022 +
+    Math.sin(rowT * 11.3 + 1.1) * 0.011;
+  return (base + wobble) * width;
+}
 
 function initStone() {
-  stoneShards = [];
-  const cols = 9;
-  const rows = 7;
-  for (let i = 0; i < STONE_COUNT; i++) {
-    const c = i % cols;
-    const r = Math.floor(i / cols);
-    const hx = width * (0.14 + (c / (cols - 1)) * 0.72);
-    const hy = height * (0.22 + (r / (rows - 1)) * 0.56);
-    stoneShards.push({
-      x: hx + random(-14, 14),
-      y: hy + random(-14, 14),
-      hx,
-      hy,
-      vx: 0,
-      vy: 0,
-      r: random(6, 13),
-      rot: random(TWO_PI),
+  stoneBlocks = [];
+  stoneDust = [];
+  stoneCollapse = 0;
+  stoneProfile = [];
+
+  const cx = width * 0.5;
+  const baseY = height * 0.9;
+  const rowH = (height * 0.72) / STONE_ROWS;
+
+  for (let row = 0; row < STONE_ROWS; row++) {
+    const t = row / (STONE_ROWS - 1);
+    const y = baseY - row * rowH * 0.94;
+    const half = mountainHalfWidth(t);
+    const blockW = rowH * lerp(1.9, 1.35, t);   // 顶上石头小一点
+
+    const count = Math.max(1, Math.round((half * 2) / (blockW * 0.9)));
+    const usable = (half * 2) / count;
+
+    let leftMost = Infinity;
+    let rightMost = -Infinity;
+
+    for (let c = 0; c < count; c++) {
+      const x = cx - half + usable * (c + 0.5) + random(-usable * 0.12, usable * 0.12);
+      const yy = y + random(-rowH * 0.12, rowH * 0.12);
+      const w = usable * random(0.78, 1.04);
+      const h = rowH * random(1.0, 1.35);
+      leftMost = Math.min(leftMost, x - w * 0.6);
+      rightMost = Math.max(rightMost, x + w * 0.6);
+
+      // 每块石头自己的不规则轮廓
+      const verts = [];
+      const n = Math.floor(random(5, 7));
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * TWO_PI - HALF_PI;
+        const rr = random(0.72, 1.0);
+        verts.push({ x: Math.cos(a) * rr * 0.5, y: Math.sin(a) * rr * 0.5 });
+      }
+
+      stoneBlocks.push({
+        hx: x,
+        hy: yy,
+        x,
+        y: yy,
+        vx: 0,
+        vy: 0,
+        rot: random(-0.16, 0.16),
+        spin: 0,
+        w,
+        h,
+        verts,
+        tone: random(1),
+        attached: true,
+      });
+    }
+
+    stoneProfile.push({ y, left: leftMost, right: rightMost, half });
+  }
+}
+
+function spawnStoneDust(x, y) {
+  for (let i = 0; i < 9; i++) {
+    stoneDust.push({
+      x,
+      y,
+      vx: random(-1.8, 1.8),
+      vy: random(-2.6, -0.2),
+      life: 1,
+      r: random(1.2, 3.6),
     });
   }
 }
 
 function updateStone() {
+  const thumb = currentGesture === "Thumb_Up";
   const fist = currentGesture === "Closed_Fist";
-  const open = currentGesture === "Open_Palm";
 
-  for (let i = 0; i < stoneShards.length; i++) {
-    const s = stoneShards[i];
+  for (let i = 0; i < stoneBlocks.length; i++) {
+    const b = stoneBlocks[i];
 
-    if (open) {
-      const dx = s.x - lightX;
-      const dy = s.y - lightY;
-      const d = Math.hypot(dx, dy) || 1;
-      if (d < 260) {
-        const k = (1 - d / 260) * 1.1;
-        s.vx += (dx / d) * k;
-        s.vy += (dy / d) * k;
-        s.rot += 0.03;
+    if (b.attached) {
+      // 比赞：手边的石头被一点一点凿下来
+      if (thumb && Math.hypot(b.x - lightX, b.y - lightY) < 160) {
+        b.attached = false;
+        b.vx = (b.x - lightX) * 0.04 + random(-1.6, 1.6);
+        b.vy = -random(0.5, 2.6);
+        b.spin = random(-0.09, 0.09);
+        spawnStoneDust(b.x, b.y);
+        Sfx.play("stroke");
       }
-    } else if (fist) {
-      // 归位
-      s.vx += (s.hx - s.x) * 0.05;
-      s.vy += (s.hy - s.y) * 0.05;
-      s.vx *= 0.88;
-      s.vy *= 0.88;
-    } else {
-      s.vx += (s.hx - s.x) * 0.008;
-      s.vy += (s.hy - s.y) * 0.008;
-      s.vx *= 0.95;
-      s.vy *= 0.95;
+      continue;
     }
 
-    s.x += s.vx;
-    s.y += s.vy;
+    if (fist) {
+      // 握拳：碎石一块块飞回去
+      b.vx += (b.hx - b.x) * 0.05;
+      b.vy += (b.hy - b.y) * 0.05;
+      b.vx *= 0.88;
+      b.vy *= 0.88;
+      b.rot += (0 - b.rot) * 0.15;
+      if (Math.hypot(b.x - b.hx, b.y - b.hy) < 7) {
+        b.x = b.hx;
+        b.y = b.hy;
+        b.vx = 0;
+        b.vy = 0;
+        b.rot = 0;
+        b.attached = true;
+        continue;
+      }
+    } else {
+      // 自由落体，落到地上堆着
+      b.vy += 0.62;
+      b.vx *= 0.995;
+      b.rot += b.spin;
+      const ground = height * 0.96 - (i % 6) * 5;
+      if (b.y > ground) {
+        b.y = ground;
+        b.vy *= -0.22;
+        b.vx *= 0.65;
+        b.spin *= 0.5;
+        if (Math.abs(b.vy) < 0.5) {
+          b.vy = 0;
+          b.vx = 0;
+          b.spin = 0;
+        }
+      }
+    }
+
+    b.x = constrain(b.x + b.vx, 12, width - 12);
+    b.y += b.vy;
   }
 
-  let home = 0;
-  for (let i = 0; i < stoneShards.length; i++) {
-    const s = stoneShards[i];
-    if (Math.hypot(s.x - s.hx, s.y - s.hy) < 16) home++;
+  for (let i = stoneDust.length - 1; i >= 0; i--) {
+    const d = stoneDust[i];
+    d.x += d.vx;
+    d.y += d.vy;
+    d.vy += 0.06;
+    d.life -= 0.02;
+    if (d.life <= 0) stoneDust.splice(i, 1);
   }
-  stoneProgress = home / stoneShards.length;
 
-  if (stoneProgress >= 0.72 && !unlocked.stone && !story) {
+  let detached = 0;
+  for (let i = 0; i < stoneBlocks.length; i++) if (!stoneBlocks[i].attached) detached++;
+  stoneCollapse = stoneBlocks.length ? detached / stoneBlocks.length : 0;
+
+  if (stoneCollapse >= 0.6 && !unlocked.stone && !story) {
     openStory("stone", () => {
       unlocked.stone = true;
       saveProgress();
@@ -2889,33 +2985,71 @@ function updateStone() {
   }
 }
 
-let stoneProgress = 0;
+function drawStoneBlock(b, alpha) {
+  push();
+  translate(b.x, b.y);
+  rotate(b.rot);
+  const t = b.tone;
+  const cr = lerp(104, 196, t);
+  const cg = lerp(92, 174, t);
+  const cb = lerp(78, 150, t);
+
+  noStroke();
+  fill(cr, cg, cb, alpha);
+  beginShape();
+  for (let k = 0; k < b.verts.length; k++) {
+    vertex(b.verts[k].x * b.w * 1.34, b.verts[k].y * b.h * 1.3);
+  }
+  endShape(CLOSE);
+
+  // 上缘受光
+  stroke(255, 236, 206, alpha * 0.22);
+  strokeWeight(1.2);
+  beginShape();
+  for (let k = 0; k < Math.ceil(b.verts.length / 2); k++) {
+    vertex(b.verts[k].x * b.w * 1.1, b.verts[k].y * b.h * 1.1);
+  }
+  endShape();
+  pop();
+}
 
 function drawStoneScene(dt) {
   updateStone();
 
-  noStroke();
-  for (let i = 0; i < stoneShards.length; i++) {
-    const s = stoneShards[i];
-    push();
-    translate(s.x, s.y);
-    rotate(s.rot);
-    const far = Math.min(1, Math.hypot(s.x - s.hx, s.y - s.hy) / 200);
-    fill(150 + 40 * far, 138 + 34 * far, 124 + 30 * far, 210);
+  // 山体的暗底：沿着每一行边界连起来的不规则轮廓
+  if (stoneProfile.length) {
+    noStroke();
+    fill(48, 42, 35, 235);
     beginShape();
-    vertex(-s.r, -s.r * 0.6);
-    vertex(s.r * 0.5, -s.r);
-    vertex(s.r, s.r * 0.2);
-    vertex(s.r * 0.1, s.r);
-    vertex(-s.r * 0.8, s.r * 0.4);
+    for (let i = 0; i < stoneProfile.length; i++) {
+      const p = stoneProfile[i];
+      vertex(p.left - 10, p.y - 14);
+    }
+    vertex(width * 0.5, stoneProfile[stoneProfile.length - 1].y - 60);
+    for (let i = stoneProfile.length - 1; i >= 0; i--) {
+      const p = stoneProfile[i];
+      vertex(p.right + 10, p.y - 14);
+    }
+    vertex(width * 0.86, height);
+    vertex(width * 0.14, height);
     endShape(CLOSE);
-    pop();
   }
 
-  drawRealmProgress(stoneProgress, "大地复原", [170, 156, 140]);
-  drawRealmHint("张开手掌震碎碎石 · 握拳让它们归位");
-}
+  for (let i = 0; i < stoneBlocks.length; i++) {
+    const b = stoneBlocks[i];
+    drawStoneBlock(b, b.attached ? 255 : 200);
+  }
 
+  noStroke();
+  for (let i = 0; i < stoneDust.length; i++) {
+    const d = stoneDust[i];
+    fill(208, 192, 170, 190 * d.life);
+    circle(d.x, d.y, d.r * (0.6 + d.life));
+  }
+
+  drawRealmProgress(stoneCollapse, "山体崩塌（到 60% 即可）", [176, 160, 142]);
+  drawRealmHint("比赞凿落石头 · 握拳把碎石拼回山上");
+}
 // ------------------------------------------------------------
 //  云之国：手掌慢推云走；双手合十 → 云团汇聚
 // ------------------------------------------------------------
