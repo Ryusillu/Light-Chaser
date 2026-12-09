@@ -74,6 +74,43 @@ let delegateUsed = "—";
 let runtimeSource = "—";
 let starting = false;
 let started = false;
+
+// ------------------------------------------------------------
+//  启动页音乐
+//  浏览器默认禁止无交互播放：这里先试一次，被挂起就等第一次点击
+// ------------------------------------------------------------
+function startLobbyMusic() {
+  try {
+    Music.init();
+    Music.setVolume(settings.music);
+    Sfx.setVolume(settings.sfx);
+    Music.play(currentMood());
+    Music.resume();
+  } catch (e) {
+    /* 忽略 */
+  }
+  updateAudioHint();
+}
+
+function resumeAudio() {
+  try {
+    Music.init();
+    Music.setVolume(settings.music);
+    Sfx.setVolume(settings.sfx);
+    Music.resume();
+    Music.play(currentMood());
+  } catch (e) {
+    /* 忽略 */
+  }
+  updateAudioHint();
+}
+
+function updateAudioHint() {
+  const el = document.getElementById("audioHint");
+  if (!el) return;
+  const audible = Music.ready() && Music.state() === "running";
+  el.style.opacity = audible ? "0" : "1";
+}
 let mouseFallback = false; // 模型起不来时退回鼠标操作
 let startError = "";
 let modelLoadMs = 0;
@@ -88,6 +125,12 @@ let usingMirror = true;
 let handPresent = false;
 let lastHandAt = 0;
 let lastLandmarks = null;
+
+// 第二只手（双手手势要用：分开 / 靠拢 / 合十）
+let hand2Present = false;
+let hand2X = 0;
+let hand2Y = 0;
+let handsSpread = 9999;
 let currentGesture = "None";
 let currentGestureScore = 0;
 let gestureCandidate = "";
@@ -217,6 +260,16 @@ function setup() {
   cacheDomElements();
   wireSettingsUI();
   applySettings();
+
+  // 先直接试着放（有些浏览器放行自动播放）；
+  // 被拦截的话，再等第一次点击 / 按键恢复
+  startLobbyMusic();
+  window.addEventListener("pointerdown", resumeAudio, { once: true });
+  window.addEventListener("keydown", resumeAudio, { once: true });
+  window.addEventListener("touchstart", resumeAudio, { once: true });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) resumeAudio();
+  });
 
   if (startBtnEl) startBtnEl.addEventListener("click", startCamera);
   if (storyBtnEl) {
@@ -530,10 +583,21 @@ function handleResults(results) {
       okStreak = 0;
     }
 
+    const lm2 = results.landmarks[1];
+    if (lm2 && lm2.length >= 21) {
+      hand2Present = true;
+      const nx2 = usingMirror ? 1 - lm2[0].x : lm2[0].x;
+      hand2X = constrain(nx2 * width, 0, width);
+      hand2Y = constrain(lm2[0].y * height, 0, height);
+    } else {
+      hand2Present = false;
+    }
+
     updateFromLandmarks(lm);
     applyGesture(canned);
   } else {
     handPresent = false;
+    hand2Present = false;
     currentGesture = "None";
     currentGestureScore = 0;
     gestureCandidate = "";
@@ -691,12 +755,18 @@ function draw() {
   lightX = lerp(lightX, targetX, EASE_POS);
   lightY = lerp(lightY, targetY, EASE_POS);
   lightRadius = lerp(lightRadius, targetRadius, EASE_RADIUS);
+
+  // 两只手的间距（双手手势用）
+  handsSpread = hand2Present ? Math.hypot(hand2X - lightX, hand2Y - lightY) : 9999;
   lightPower = lerp(lightPower, lightOn ? 1 : 0, EASE_POWER);
 
   const dt = Math.min(0.05, (deltaTime || 16) / 1000);
 
   // 4. 场景进出
   if (transition) updateTransition();
+
+  // 音乐被浏览器挂起时，提示还留在画面上
+  if (frameCount % 60 === 0) updateAudioHint();
 
   // 5. 按场景绘制
   if (scene === "main") {
@@ -734,6 +804,18 @@ function draw() {
     drawVignette();
   } else if (scene === "catch") {
     drawCatchScene(dt);
+    drawVignette();
+  } else if (scene === "water") {
+    drawWaterScene(dt);
+    drawVignette();
+  } else if (scene === "sound") {
+    drawSoundScene(dt);
+    drawVignette();
+  } else if (scene === "stone") {
+    drawStoneScene(dt);
+    drawVignette();
+  } else if (scene === "cloud") {
+    drawCloudScene(dt);
     drawVignette();
   }
 
@@ -1094,10 +1176,13 @@ const LightChaser = {
    * 调试用：手动喂 21 个归一化关键点 + 手势名，
    * 不开摄像头也能验证光斑映射（也可给别的模型对接）。
    */
-  feedLandmarks(landmarks, gestureName) {
+  feedLandmarks(landmarks, gestureName, secondHand) {
+    const lms = secondHand ? [landmarks, secondHand] : [landmarks];
     handleResults({
-      landmarks: [landmarks],
-      gestures: gestureName ? [[{ categoryName: gestureName, score: 1 }]] : [],
+      landmarks: lms,
+      gestures: gestureName
+        ? [[{ categoryName: gestureName, score: 1 }]]
+        : [],
     });
   },
 
@@ -1368,6 +1453,22 @@ const SPECIAL_DEFS = [
     key: "catch", title: "抓光点", space: "catch", kind: "jackal",
     color: [92, 168, 128], bg: [9, 24, 18],
   },
+  {
+    key: "water", title: "水之国", space: "water", kind: "drop",
+    color: [92, 150, 200], bg: [7, 17, 27],
+  },
+  {
+    key: "sound", title: "音之国", space: "sound", kind: "note",
+    color: [198, 156, 96], bg: [26, 19, 12],
+  },
+  {
+    key: "stone", title: "石之国", space: "stone", kind: "pentagon",
+    color: [156, 138, 122], bg: [23, 21, 19],
+  },
+  {
+    key: "cloud", title: "云之国", space: "cloud", kind: "cloud",
+    color: [176, 190, 212], bg: [17, 20, 27],
+  },
 ];
 
 let specials = [];
@@ -1375,17 +1476,25 @@ let hoveredSpecial = null;
 let lastHoverKey = "";
 
 function initSpecials() {
-  specials = SPECIAL_DEFS.map((def, i) => ({
-    def,
-    x: width * (0.22 + i * 0.28),
-    y: height * (i === 1 ? 0.66 : 0.3),
+  const n = SPECIAL_DEFS.length;
+  const topCount = Math.ceil(n / 2);
+  specials = SPECIAL_DEFS.map((def, i) => {
+    const top = i < topCount;
+    const rowCount = top ? topCount : n - topCount;
+    const col = top ? i : i - topCount;
+    const fx = (col + 0.5) / rowCount;
+    return {
+      def,
+      x: width * (0.1 + fx * 0.8),
+      y: height * (top ? 0.26 : 0.72),
     vx: random(-0.12, 0.12),
     vy: random(-0.08, 0.08),
-    r: 80,
-    rot: random(TWO_PI),
-    spin: random(-0.002, 0.002),
-    phase: random(TWO_PI),
-  }));
+      r: 70,
+      rot: random(TWO_PI),
+      spin: random(-0.002, 0.002),
+      phase: random(TWO_PI),
+    };
+  });
 }
 
 function updateSpecials() {
@@ -1588,7 +1697,148 @@ function drawSpecial(sp, hover, t) {
   translate(sp.x, sp.y);
   if (def.kind === "vortex") drawVortex(R, col, t + sp.phase, a);
   else if (def.kind === "sun") drawSunDisc(R, col, t + sp.phase, a);
-  else drawJackalHead(R, col, t + sp.phase, a);
+  else if (def.kind === "jackal") drawJackalHead(R, col, t + sp.phase, a);
+  else if (def.kind === "drop") drawDrop(R, col, t + sp.phase, a);
+  else if (def.kind === "note") drawNote(R, col, t + sp.phase, a);
+  else if (def.kind === "pentagon") drawPentagon(R, col, t + sp.phase, a);
+  else drawCloudScroll(R, col, t + sp.phase, a);
+  pop();
+}
+
+// 水滴
+function drawDrop(R, col, t, a) {
+  push();
+  noStroke();
+  fill(col[0], col[1], col[2], 130 * a);
+  beginShape();
+  vertex(0, -1.15 * R);
+  bezierVertex(0.6 * R, -0.5 * R, 0.8 * R, 0.15 * R, 0.52 * R, 0.55 * R);
+  bezierVertex(0.24 * R, 0.95 * R, -0.24 * R, 0.95 * R, -0.52 * R, 0.55 * R);
+  bezierVertex(-0.8 * R, 0.15 * R, -0.6 * R, -0.5 * R, 0, -1.15 * R);
+  endShape(CLOSE);
+
+  stroke(col[0], col[1], col[2], 215 * a);
+  strokeWeight(2.2);
+  noFill();
+  beginShape();
+  vertex(0, -1.15 * R);
+  bezierVertex(0.6 * R, -0.5 * R, 0.8 * R, 0.15 * R, 0.52 * R, 0.55 * R);
+  bezierVertex(0.24 * R, 0.95 * R, -0.24 * R, 0.95 * R, -0.52 * R, 0.55 * R);
+  bezierVertex(-0.8 * R, 0.15 * R, -0.6 * R, -0.5 * R, 0, -1.15 * R);
+  endShape(CLOSE);
+
+  // 高光
+  noStroke();
+  fill(230, 245, 255, 90 * a);
+  ellipse(-0.18 * R, 0.28 * R, 0.22 * R, 0.34 * R);
+
+  // 水面涟漪
+  noFill();
+  stroke(col[0], col[1], col[2], (70 + 40 * Math.sin(t * 1.6)) * a);
+  strokeWeight(1.6);
+  ellipse(0, 1.05 * R, R * 1.5, R * 0.4);
+  ellipse(0, 1.05 * R, R * 2.1, R * 0.55);
+  pop();
+}
+
+// 音符
+function drawNote(R, col, t, a) {
+  push();
+  rotate(Math.sin(t * 0.3) * 0.08);
+
+  fill(col[0], col[1], col[2], 150 * a);
+  stroke(col[0], col[1], col[2], 220 * a);
+  strokeWeight(2.2);
+
+  // 符头
+  push();
+  translate(-R * 0.28, R * 0.62);
+  rotate(-0.35);
+  ellipse(0, 0, R * 0.9, R * 0.66);
+  pop();
+
+  // 符干
+  line(R * 0.12, R * 0.5, R * 0.12, -R * 0.95);
+
+  // 符尾
+  noFill();
+  beginShape();
+  vertex(R * 0.12, -R * 0.95);
+  bezierVertex(R * 0.75, -R * 0.7, R * 0.72, -R * 0.1, R * 0.3, R * 0.05);
+  endShape();
+
+  // 小小的声波
+  noFill();
+  stroke(col[0], col[1], col[2], (55 + 35 * Math.sin(t * 2)) * a);
+  strokeWeight(1.5);
+  arc(R * 0.35, R * 0.2, R * 1.5, R * 1.5, -0.6, 0.6);
+  arc(R * 0.35, R * 0.2, R * 2.0, R * 2.0, -0.5, 0.5);
+  pop();
+}
+
+// 五边形（石）
+function drawPentagon(R, col, t, a) {
+  push();
+  rotate(Math.sin(t * 0.22) * 0.12);
+  noStroke();
+  fill(col[0], col[1], col[2], 95 * a);
+  beginShape();
+  for (let i = 0; i < 5; i++) {
+    const ang = -HALF_PI + (i / 5) * TWO_PI;
+    vertex(Math.cos(ang) * R * 0.95, Math.sin(ang) * R * 0.95);
+  }
+  endShape(CLOSE);
+
+  stroke(col[0], col[1], col[2], 225 * a);
+  strokeWeight(2.2);
+  noFill();
+  beginShape();
+  for (let i = 0; i < 5; i++) {
+    const ang = -HALF_PI + (i / 5) * TWO_PI;
+    vertex(Math.cos(ang) * R * 0.95, Math.sin(ang) * R * 0.95);
+  }
+  endShape(CLOSE);
+
+  // 内层小五边形
+  stroke(col[0], col[1], col[2], 120 * a);
+  strokeWeight(1.4);
+  beginShape();
+  for (let i = 0; i < 5; i++) {
+    const ang = -HALF_PI + (i / 5) * TWO_PI;
+    vertex(Math.cos(ang) * R * 0.5, Math.sin(ang) * R * 0.5);
+  }
+  endShape(CLOSE);
+
+  // 顶点上的小石粒
+  noStroke();
+  fill(col[0] + 30, col[1] + 26, col[2] + 22, 200 * a);
+  for (let i = 0; i < 5; i++) {
+    const ang = -HALF_PI + (i / 5) * TWO_PI;
+    circle(Math.cos(ang) * R * 0.95, Math.sin(ang) * R * 0.95, 5);
+  }
+  pop();
+}
+
+// 卷云纹
+function drawCloudScroll(R, col, t, a) {
+  push();
+  rotate(t * 0.12);
+  noFill();
+  stroke(col[0], col[1], col[2], 185 * a);
+  strokeWeight(2.2);
+  beginShape();
+  for (let ang = 0; ang < TWO_PI * 2.1; ang += 0.12) {
+    const rr = R * (0.1 + ang * 0.115);
+    vertex(Math.cos(ang) * rr, Math.sin(ang) * rr * 0.86);
+  }
+  endShape();
+
+  // 中心的云气
+  noStroke();
+  fill(col[0], col[1], col[2], 60 * a);
+  circle(0, 0, R * 0.5);
+  fill(255, 255, 255, 40 * a);
+  circle(-R * 0.08, -R * 0.06, R * 0.22);
   pop();
 }
 
@@ -1629,13 +1879,17 @@ function drawSpecialHint(t) {
 // ============================================================
 //  场景管理：主界面 ⇄ 三个互动空间
 // ============================================================
-const SCENE_LABELS = { main: "主界面", sand: "流沙", kaleido: "万花筒", catch: "抓光点" };
+const SCENE_LABELS = {
+  main: "主界面", sand: "流沙", kaleido: "万花筒", catch: "抓光点",
+  water: "水之国", sound: "音之国", stone: "石之国", cloud: "云之国",
+};
 
 let scene = "main";
 let transition = null;
 
 function currentMood() {
   if (scene !== "main") return scene;
+  if (!started) return "lobby";
   return cloverActive ? "clover" : "main";
 }
 
@@ -1677,6 +1931,10 @@ function initSceneState(name) {
   if (name === "sand") initSand();
   else if (name === "kaleido") initKaleido();
   else if (name === "catch") initCatchGame();
+  else if (name === "water") initWater();
+  else if (name === "sound") initSound();
+  else if (name === "stone") initStone();
+  else if (name === "cloud") initCloud();
 }
 
 function drawTransition() {
@@ -2018,6 +2276,10 @@ function loadSettings() {
     unlocked.sand = !!p.sand;
     unlocked.light = !!p.light;
     unlocked.forest = !!p.forest;
+    unlocked.water = !!p.water;
+    unlocked.sound = !!p.sound;
+    unlocked.stone = !!p.stone;
+    unlocked.cloud = !!p.cloud;
     finaleShown = !!p.finale;
   } catch (e) {
     /* 忽略 */
@@ -2040,6 +2302,10 @@ function saveProgress() {
         sand: unlocked.sand,
         light: unlocked.light,
         forest: unlocked.forest,
+        water: unlocked.water,
+        sound: unlocked.sound,
+        stone: unlocked.stone,
+        cloud: unlocked.cloud,
         finale: finaleShown,
       })
     );
@@ -2153,6 +2419,465 @@ function wireSettingsUI() {
 }
 
 // ============================================================
+//  四个新空间：水 / 音 / 石 / 云
+//  共同点：用手势把"散乱的东西"重新聚拢，进度满了就解锁故事
+// ============================================================
+function drawRealmProgress(p, label, col) {
+  push();
+  rectMode(CORNER);
+  textAlign(CENTER, CENTER);
+  textSize(13);
+  noStroke();
+  fill(226, 230, 238, 205);
+  text(label + "   " + Math.round(constrain(p, 0, 1) * 100) + "%", width / 2, 40);
+
+  noFill();
+  stroke(col[0], col[1], col[2], 110);
+  strokeWeight(1.5);
+  rect(width / 2 - 120, 58, 240, 5, 3);
+  noStroke();
+  fill(col[0], col[1], col[2], 220);
+  rect(width / 2 - 120, 58, 240 * constrain(p, 0, 1), 5, 3);
+  pop();
+}
+
+// ------------------------------------------------------------
+//  水之国：手掌引流；双手分开 → 水流散开；双手靠拢 → 汇聚
+// ------------------------------------------------------------
+const WATER_COUNT = 230;
+let waterDrops = [];
+let waterProgress = 0;
+
+function waterChannelX(y) {
+  return width * 0.5 + Math.sin((y / height) * TWO_PI * 1.1) * width * 0.15;
+}
+
+function initWater() {
+  waterDrops = [];
+  for (let i = 0; i < WATER_COUNT; i++) {
+    waterDrops.push({
+      x: random(width),
+      y: random(height),
+      vx: random(-0.3, 0.3),
+      vy: random(-0.3, 0.3),
+      r: random(1.6, 3.2),
+      settled: false,
+    });
+  }
+  waterProgress = 0;
+}
+
+function updateWater() {
+  const together = hand2Present && handsSpread < width * 0.16;
+  const apart = hand2Present && handsSpread > width * 0.36;
+  const mx = together ? (lightX + hand2X) / 2 : lightX;
+  const my = together ? (lightY + hand2Y) / 2 : lightY;
+  const now = performance.now();
+
+  for (let i = 0; i < waterDrops.length; i++) {
+    const d = waterDrops[i];
+    if (d.settled) continue;
+
+    const dx = d.x - mx;
+    const dy = d.y - my;
+    const dist = Math.hypot(dx, dy) || 1;
+
+    if (together) {
+      d.vx += (-dx / dist) * 0.1;
+      d.vy += (-dy / dist) * 0.1;
+    } else if (apart) {
+      if (dist < 340) {
+        d.vx += (dx / dist) * 0.13;
+        d.vy += (dy / dist) * 0.13;
+      }
+    } else if (dist < 230) {
+      const pull = (1 - dist / 230) * 0.5;
+      d.vx += (-dx / dist) * pull;
+      d.vy += (-dy / dist) * pull;
+    }
+
+    // 河道的整体流向
+    d.vx += Math.sin(d.y * 0.012 + now / 3200) * 0.025;
+
+    d.vx = constrain(d.vx * 0.94, -7, 7);
+    d.vy = constrain(d.vy * 0.94, -7, 7);
+    d.x = constrain(d.x + d.vx, 0, width);
+    d.y = constrain(d.y + d.vy, 0, height);
+
+    // 进了河道、又慢下来 → 归位
+    const cx = waterChannelX(d.y);
+    if (Math.abs(d.x - cx) < 58 && Math.hypot(d.vx, d.vy) < 0.9) {
+      d.settled = true;
+      d.x = cx + random(-32, 32);
+      d.vx = 0;
+      d.vy = 0;
+    }
+  }
+
+  let settled = 0;
+  for (let i = 0; i < waterDrops.length; i++) if (waterDrops[i].settled) settled++;
+  waterProgress = settled / waterDrops.length;
+
+  if (waterProgress >= 0.6 && !unlocked.water && !story) {
+    openStory("water", () => {
+      unlocked.water = true;
+      saveProgress();
+      checkAllUnlocked();
+    });
+  }
+}
+
+function drawWaterScene(dt) {
+  updateWater();
+
+  // 河道：两层水色 + 流动的亮纹
+  noFill();
+  stroke(70, 116, 168, 60);
+  strokeWeight(120);
+  beginShape();
+  for (let y = -30; y <= height + 30; y += 26) vertex(waterChannelX(y), y);
+  endShape();
+
+  stroke(120, 176, 226, 40);
+  strokeWeight(96);
+  beginShape();
+  for (let y = -30; y <= height + 30; y += 26) vertex(waterChannelX(y), y);
+  endShape();
+
+  const flow = (performance.now() / 26) % 90;
+  noFill();
+  stroke(200, 232, 255, 34);
+  strokeWeight(2);
+  for (let k = 0; k < 3; k++) {
+    for (let y = -60 + ((flow + k * 30) % 90); y < height; y += 90) {
+      const x = waterChannelX(y) + (k - 1) * 26;
+      line(x - 9, y, x + 9, y + 16);
+    }
+  }
+
+  // 水滴
+  noStroke();
+  for (let i = 0; i < waterDrops.length; i++) {
+    const d = waterDrops[i];
+    if (d.settled) {
+      fill(190, 226, 255, 165);
+      circle(d.x, d.y, d.r * 2.4);
+      fill(255, 255, 255, 70);
+      circle(d.x - d.r * 0.3, d.y - d.r * 0.3, d.r);
+    } else {
+      fill(130, 186, 236, 150);
+      circle(d.x, d.y, d.r * 2);
+    }
+  }
+
+  drawRealmProgress(waterProgress, "水流归道", [120, 180, 230]);
+}
+
+// ------------------------------------------------------------
+//  音之国：挥手生成音符；握拳消散噪音；收集安静的音符
+// ------------------------------------------------------------
+const NOTE_TARGET = 10;
+let soundNotes = [];
+let soundCollected = 0;
+let soundLastX = null;
+let soundLastY = null;
+
+function initSound() {
+  soundNotes = [];
+  soundCollected = 0;
+  soundLastX = null;
+  soundLastY = null;
+}
+
+function updateSound() {
+  const now = performance.now();
+  const dx = soundLastX === null ? 0 : lightX - soundLastX;
+  const dy = soundLastY === null ? 0 : lightY - soundLastY;
+  const speed = Math.hypot(dx, dy);
+  soundLastX = lightX;
+  soundLastY = lightY;
+
+  if (speed > 6 && soundNotes.length < 44 && Math.random() < 0.55) {
+    soundNotes.push({
+      x: lightX + random(-40, 40),
+      y: lightY + random(-40, 40),
+      vy: -random(0.15, 0.5),
+      r: random(10, 17),
+      quiet: Math.random() < 0.4,
+      born: now,
+      fade: 0,
+    });
+    Sfx.play("click");
+  }
+
+  const fist = currentGesture === "Closed_Fist";
+  for (let i = soundNotes.length - 1; i >= 0; i--) {
+    const n = soundNotes[i];
+    n.y += n.vy;
+    n.x += Math.sin(now / 900 + n.born * 0.001) * 0.35;
+
+    if (fist && !n.quiet) {
+      n.fade += 0.07;
+      if (n.fade >= 1) soundNotes.splice(i, 1);
+      continue;
+    }
+    if (n.quiet) {
+      const d = Math.hypot(n.x - lightX, n.y - lightY);
+      if (d < 48) {
+        soundNotes.splice(i, 1);
+        soundCollected++;
+        Sfx.play("catch");
+      }
+    }
+    if (n.y < -30) soundNotes.splice(i, 1);
+  }
+
+  if (soundCollected >= NOTE_TARGET && !unlocked.sound && !story) {
+    openStory("sound", () => {
+      unlocked.sound = true;
+      saveProgress();
+      checkAllUnlocked();
+    });
+  }
+}
+
+function drawSoundScene(dt) {
+  updateSound();
+
+  noStroke();
+  for (let i = 0; i < soundNotes.length; i++) {
+    const n = soundNotes[i];
+    const fade = 1 - n.fade;
+    const rgb = n.quiet ? [255, 236, 190] : [214, 128, 96];
+    push();
+    translate(n.x, n.y);
+    scale(n.r / 10);
+    // 符头
+    noStroke();
+    fill(rgb[0], rgb[1], rgb[2], (n.quiet ? 200 : 150) * fade);
+    push();
+    translate(-3, 6);
+    rotate(-0.35);
+    ellipse(0, 0, 9, 6.6);
+    pop();
+    // 符干与符尾
+    stroke(rgb[0], rgb[1], rgb[2], (n.quiet ? 220 : 160) * fade);
+    strokeWeight(1.6);
+    line(1.2, 5, 1.2, -10);
+    noFill();
+    beginShape();
+    vertex(1.2, -10);
+    bezierVertex(7.5, -7.5, 7.2, -1, 3, 0.5);
+    endShape();
+    pop();
+    // 安静的音符外面套一圈光
+    if (n.quiet) {
+      noFill();
+      stroke(255, 240, 205, 80 * fade);
+      strokeWeight(1.2);
+      circle(n.x, n.y, n.r * 3.4);
+      noStroke();
+    }
+  }
+
+  drawRealmProgress(soundCollected / NOTE_TARGET, "安静的音符   " + soundCollected + "/" + NOTE_TARGET, [214, 180, 120]);
+}
+
+// ------------------------------------------------------------
+//  石之国：手张开 → 碎石散开；握拳 → 归位复原
+// ------------------------------------------------------------
+const STONE_COUNT = 64;
+let stoneShards = [];
+
+function initStone() {
+  stoneShards = [];
+  const cols = 9;
+  const rows = 7;
+  for (let i = 0; i < STONE_COUNT; i++) {
+    const c = i % cols;
+    const r = Math.floor(i / cols);
+    const hx = width * (0.14 + (c / (cols - 1)) * 0.72);
+    const hy = height * (0.22 + (r / (rows - 1)) * 0.56);
+    stoneShards.push({
+      x: hx + random(-14, 14),
+      y: hy + random(-14, 14),
+      hx,
+      hy,
+      vx: 0,
+      vy: 0,
+      r: random(6, 13),
+      rot: random(TWO_PI),
+    });
+  }
+}
+
+function updateStone() {
+  const fist = currentGesture === "Closed_Fist";
+  const open = currentGesture === "Open_Palm";
+
+  for (let i = 0; i < stoneShards.length; i++) {
+    const s = stoneShards[i];
+
+    if (open) {
+      const dx = s.x - lightX;
+      const dy = s.y - lightY;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 260) {
+        const k = (1 - d / 260) * 1.1;
+        s.vx += (dx / d) * k;
+        s.vy += (dy / d) * k;
+        s.rot += 0.03;
+      }
+    } else if (fist) {
+      // 归位
+      s.vx += (s.hx - s.x) * 0.05;
+      s.vy += (s.hy - s.y) * 0.05;
+      s.vx *= 0.88;
+      s.vy *= 0.88;
+    } else {
+      s.vx += (s.hx - s.x) * 0.008;
+      s.vy += (s.hy - s.y) * 0.008;
+      s.vx *= 0.95;
+      s.vy *= 0.95;
+    }
+
+    s.x += s.vx;
+    s.y += s.vy;
+  }
+
+  let home = 0;
+  for (let i = 0; i < stoneShards.length; i++) {
+    const s = stoneShards[i];
+    if (Math.hypot(s.x - s.hx, s.y - s.hy) < 16) home++;
+  }
+  stoneProgress = home / stoneShards.length;
+
+  if (stoneProgress >= 0.72 && !unlocked.stone && !story) {
+    openStory("stone", () => {
+      unlocked.stone = true;
+      saveProgress();
+      checkAllUnlocked();
+    });
+  }
+}
+
+let stoneProgress = 0;
+
+function drawStoneScene(dt) {
+  updateStone();
+
+  noStroke();
+  for (let i = 0; i < stoneShards.length; i++) {
+    const s = stoneShards[i];
+    push();
+    translate(s.x, s.y);
+    rotate(s.rot);
+    const far = Math.min(1, Math.hypot(s.x - s.hx, s.y - s.hy) / 200);
+    fill(150 + 40 * far, 138 + 34 * far, 124 + 30 * far, 210);
+    beginShape();
+    vertex(-s.r, -s.r * 0.6);
+    vertex(s.r * 0.5, -s.r);
+    vertex(s.r, s.r * 0.2);
+    vertex(s.r * 0.1, s.r);
+    vertex(-s.r * 0.8, s.r * 0.4);
+    endShape(CLOSE);
+    pop();
+  }
+
+  drawRealmProgress(stoneProgress, "大地复原", [170, 156, 140]);
+}
+
+// ------------------------------------------------------------
+//  云之国：手掌慢推云走；双手合十 → 云团汇聚
+// ------------------------------------------------------------
+const CLOUD_COUNT = 34;
+let cloudPuffs = [];
+let cloudProgress = 0;
+
+function initCloud() {
+  cloudPuffs = [];
+  for (let i = 0; i < CLOUD_COUNT; i++) {
+    cloudPuffs.push({
+      x: random(width),
+      y: random(height * 0.75),
+      vx: random(-0.2, 0.2),
+      vy: random(-0.1, 0.1),
+      r: random(26, 58),
+      phase: random(TWO_PI),
+      gathered: false,
+    });
+  }
+  cloudProgress = 0;
+}
+
+function updateCloud() {
+  const together = hand2Present && handsSpread < width * 0.18;
+  const mx = together ? (lightX + hand2X) / 2 : lightX;
+  const my = together ? (lightY + hand2Y) / 2 : lightY;
+  const now = performance.now();
+
+  for (let i = 0; i < cloudPuffs.length; i++) {
+    const c = cloudPuffs[i];
+
+    if (together) {
+      const dx = mx - c.x;
+      const dy = my - c.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 460) {
+        c.vx += (dx / d) * 0.24;
+        c.vy += (dy / d) * 0.24;
+      }
+      if (d < 70) c.gathered = true;
+    } else {
+      const dx = c.x - lightX;
+      const dy = c.y - lightY;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 220) {
+        const k = (1 - d / 220) * 0.22;
+        c.vx += (dx / d) * k;
+        c.vy += (dy / d) * k;
+      }
+      c.vx += Math.sin(now / 2600 + c.phase) * 0.02;
+      c.vy += Math.cos(now / 2400 + c.phase) * 0.01;
+    }
+
+    c.vx *= 0.95;
+    c.vy *= 0.95;
+    c.x = constrain(c.x + c.vx, 0, width);
+    c.y = constrain(c.y + c.vy, 0, height);
+  }
+
+  let gathered = 0;
+  for (let i = 0; i < cloudPuffs.length; i++) if (cloudPuffs[i].gathered) gathered++;
+  cloudProgress = gathered / cloudPuffs.length;
+
+  if (cloudProgress >= 0.62 && !unlocked.cloud && !story) {
+    openStory("cloud", () => {
+      unlocked.cloud = true;
+      saveProgress();
+      checkAllUnlocked();
+    });
+  }
+}
+
+function drawCloudScene(dt) {
+  updateCloud();
+
+  noStroke();
+  for (let i = 0; i < cloudPuffs.length; i++) {
+    const c = cloudPuffs[i];
+    for (let k = 3; k >= 1; k--) {
+      fill(198, 210, 230, (c.gathered ? 26 : 15) * k * 0.5);
+      circle(c.x, c.y, c.r * k * 0.9);
+    }
+    fill(236, 242, 252, c.gathered ? 90 : 55);
+    circle(c.x, c.y, c.r * 0.7);
+  }
+
+  drawRealmProgress(cloudProgress, "云雾重聚", [180, 198, 224]);
+}
+
+// ============================================================
 //  叙事层
 //  开场、三段世界往事、结局，都是同一套"黑幕 + 金色文字 + 浮尘"的呈现
 // ============================================================
@@ -2205,6 +2930,53 @@ const STORIES = {
       "森之国，只留下一片沉默的树桩。",
     ],
   },
+  water: {
+    color: [150, 192, 232],
+    lines: [
+      "水之国曾被河网分成无数岛屿。",
+      "人们筑坝、引渠，把河逼进更窄的河道，",
+      "又把污秽倒回水里。",
+      "",
+      "河床一年年抬高，水一年年少，",
+      "最后一条支流断在城门外。",
+      "水城连同它的倒影，一起埋进了干涸的河床。",
+    ],
+  },
+  sound: {
+    color: [216, 182, 122],
+    lines: [
+      "音之国的一切声音都来自天地：",
+      "风过芦苇，泉水滴石，鸟在黎明里应答。",
+      "",
+      "后来人们造出越来越响的器械，",
+      "把自然之声一点点挤出耳朵。",
+      "喧闹日夜不休，没人再记得安静的样子。",
+      "国度在长久的轰鸣中沉寂下来。",
+    ],
+  },
+  stone: {
+    color: [190, 176, 160],
+    lines: [
+      "石之国背靠群山，山腹里埋着金与铜。",
+      "人们凿开山体，把矿脉连根挖出。",
+      "",
+      "山被掏空的那一年，地面第一次裂开。",
+      "坍塌、落石、地震，一座座城镇被压进岩层。",
+      "石之国最终成了自己的坟墓。",
+    ],
+  },
+  cloud: {
+    color: [198, 210, 230],
+    lines: [
+      "云之国终年笼在温润的云雾里，",
+      "雨按时落下，风按时停歇。",
+      "",
+      "人们想彻底掌控天气：",
+      "驱散云层，截住雨水，把湿润锁进自己的池子。",
+      "云不再回来，天空一寸寸变干。",
+      "云之国最后散成了一阵风。",
+    ],
+  },
   finale: {
     color: [234, 209, 156],
     lines: [
@@ -2218,12 +2990,16 @@ const STORIES = {
 // 故事背景图：全部是 Cloudinary 上的 webp 链接，
 // 压暗 / 做旧通过 Cloudinary 的变换参数在 URL 里做（e_brightness, w_, f_webp）
 const CLD_BASE = "https://res.cloudinary.com/bok0xgti/image/upload";
-const CLD_TX = "e_brightness:-48,w_1600,q_auto:good,f_webp";
+const CLD_TX = "e_brightness:-48,w_1200,q_auto:eco,f_webp";
 const STORY_IMG_PATHS = {
   intro: CLD_BASE + "/" + CLD_TX + "/v1796807394/06f805eaa8e13ad41433456a89df0dcd.webp",
   sand: CLD_BASE + "/" + CLD_TX + "/v1796807394/b8876fd21b4e5f756995ac420fb48825.webp",
   light: CLD_BASE + "/" + CLD_TX + "/v1796807394/ccb4fc73c17036e1930f206a76d67155.webp",
   forest: CLD_BASE + "/" + CLD_TX + "/v1796807394/95ae6d3121fd9e40624c7fd9cdb587cc.webp",
+  water: CLD_BASE + "/" + CLD_TX + "/v1796828281/jimeng-2026-12-09-9076-%E5%8F%A4%E5%9F%83%E5%8F%8A%E5%8F%99%E4%BA%8B%E5%A3%81%E7%94%BB_%E5%B9%B3%E9%9D%A2%E6%9E%84%E5%9B%BE_%E7%B2%97%E9%BB%91%E8%BD%AE%E5%BB%93%E7%BA%BF_%E5%B9%B3%E6%B6%82%E8%89%B2%E5%9D%97_%E7%94%BB%E9%9D%A2%E6%8F%8F%E7%BB%98%E6%B0%B4%E5%9F%8E%E9%A3%8E%E5%85%89_%E6%B2%B3%E9%81%93%E8%9C%BF%E8%9C%92_%E5%B1%85%E6%B0%91....webp",
+  sound: CLD_BASE + "/" + CLD_TX + "/v1796828281/jimeng-2026-12-09-8305-%E5%8F%A4%E5%9F%83%E5%8F%8A%E5%8F%99%E4%BA%8B%E5%A3%81%E7%94%BB_%E5%B9%B3%E9%9D%A2%E8%A3%85%E9%A5%B0%E7%94%BB_%E7%94%BB%E5%9C%A8%E5%9C%9F%E9%BB%84%E8%89%B2%E5%B2%A9%E5%A3%81%E4%B8%8A_%E7%94%BB%E9%9D%A2%E5%8F%AA%E8%A1%A8%E7%8E%B0%E5%AE%89%E5%AE%81%E7%9A%84%E9%9F%B3%E4%B9%8B%E5%9B%BD%E7%9B%9B%E6%99%AF_%E5%8F%A4%E5%9F%83%E5%8F%8A....webp",
+  stone: CLD_BASE + "/" + CLD_TX + "/v1796828282/jimeng-2026-12-09-5178-%E5%8F%A4%E5%9F%83%E5%8F%8A%E5%8F%99%E4%BA%8B%E5%A3%81%E7%94%BB_%E5%B9%B3%E9%9D%A2%E6%9E%84%E5%9B%BE_%E7%B2%97%E9%BB%91%E8%BD%AE%E5%BB%93%E7%BA%BF_%E5%B9%B3%E6%B6%82%E8%89%B2%E5%9D%97_%E7%94%BB%E9%9D%A2%E4%B8%AD%E5%B1%85%E6%B0%91%E5%9C%A8%E5%B1%B1%E4%BD%93%E5%BC%80%E9%87%87%E7%9F%BF%E7%9F%B3_%E4%B8%80%E6%97%81%E6%98%AF....webp",
+  cloud: CLD_BASE + "/" + CLD_TX + "/v1796828281/jimeng-2026-12-09-7081-%E5%8F%A4%E5%9F%83%E5%8F%8A%E5%8F%99%E4%BA%8B%E5%A3%81%E7%94%BB_%E5%B9%B3%E9%9D%A2%E6%9E%84%E5%9B%BE_%E7%B2%97%E9%BB%91%E8%BD%AE%E5%BB%93%E7%BA%BF_%E5%B9%B3%E6%B6%82%E8%89%B2%E5%9D%97_%E7%94%BB%E9%9D%A2%E4%B8%80%E4%BE%A7%E6%98%AF%E5%B1%85%E6%B0%91%E5%9C%A8%E4%BA%91%E9%9B%BE%E4%B9%8B%E4%B8%8B%E5%AE%89%E7%A8%B3%E8%80%95%E4%BD%9C....webp",
 };
 // 主界面最底层的墙面背景（Cloudinary webp，同样走变换参数压暗做旧）
 const MAIN_BG_URL =
@@ -2259,7 +3035,7 @@ function loadStoryImages() {
 }
 
 let story = null;
-const unlocked = { sand: false, light: false, forest: false };
+const unlocked = { sand: false, light: false, forest: false, water: false, sound: false, stone: false, cloud: false };
 let finaleShown = false;
 
 function openStory(key, onClose) {
@@ -2496,7 +3272,10 @@ function drawStory() {
   if (elapsed > lastStart + STORY_HOLD_MS) closeStory();
 }
 function allStoriesUnlocked() {
-  return unlocked.sand && unlocked.light && unlocked.forest;
+  return (
+    unlocked.sand && unlocked.light && unlocked.forest &&
+    unlocked.water && unlocked.sound && unlocked.stone && unlocked.cloud
+  );
 }
 
 // 万花筒里待够时间后，"光之国的故事"才算可读（点击 / 比赞都行）

@@ -143,6 +143,26 @@
       opacity: 0.65;
     }
 
+    #audioHint {
+      position: absolute;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      margin: 0;
+      font-size: 12px;
+      letter-spacing: 0.16em;
+      color: #a89a78;
+      opacity: 0;
+      transition: opacity 0.8s ease;
+      pointer-events: none;
+      animation: audioHintPulse 2.6s ease-in-out infinite;
+    }
+
+    @keyframes audioHintPulse {
+      0%, 100% { color: #a89a78; }
+      50% { color: #d8c08a; }
+    }
+
     #status {
       min-height: 18px;
       margin: 0;
@@ -239,6 +259,7 @@
 
       .title { letter-spacing: 0.18em; }
       .hint-list { font-size: 11.5px; line-height: 2; }
+      #audioHint { bottom: 14px; font-size: 11px; }
       #status { max-width: 88vw; }
       .story-btn { font-size: 12px; padding: 10px 22px; bottom: 58px; }
     }
@@ -415,6 +436,7 @@
       <li><b>比耶</b> · 进入特殊图形里的空间</li>
     </ul>
     <p id="status">识别引擎：MediaPipe Gesture Recognizer · 本地模型 gesture_recognizer.task</p>
+    <p id="audioHint">点击任意处 · 开启背景音乐</p>
   </div>
 
   <!-- 运行状态 -->
