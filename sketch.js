@@ -197,7 +197,7 @@ const MOUSE_TAKEOVER_MS = 1500;
 // ---- 碎片系统 ----
 
 // ---- DOM ----
-let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl;
+let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl, storyBtnEl;
 
 // ============================================================
 //  setup
@@ -214,6 +214,15 @@ function setup() {
   cacheDomElements();
 
   if (startBtnEl) startBtnEl.addEventListener("click", startCamera);
+  if (storyBtnEl) {
+    storyBtnEl.addEventListener("click", () => {
+      if (story || unlocked.light) return;
+      openStory("light", () => {
+        unlocked.light = true;
+        checkAllUnlocked();
+      });
+    });
+  }
 }
 
 function cacheDomElements() {
@@ -226,6 +235,7 @@ function cacheDomElements() {
   overlayEl = document.getElementById("overlay");
   startBtnEl = document.getElementById("startBtn");
   statusEl = document.getElementById("status");
+  storyBtnEl = document.getElementById("storyBtn");
 }
 
 let statusBase = "";
@@ -327,6 +337,9 @@ async function startCamera() {
       `[Light Chaser] 模型就绪：${delegateUsed} delegate，加载 ${modelLoadMs}ms，` +
         `输入 ${video.videoWidth}×${video.videoHeight}`
     );
+
+    // 先讲一段开场，再放人进主界面
+    openStory("intro");
   } catch (err) {
     starting = false;
     started = false;
@@ -629,6 +642,8 @@ function isOkSign(lm) {
 
 // 手势确认后只触发一次
 function onGestureConfirmed(name) {
+  if (story) return;
+
   if (name === "Closed_Fist") {
     lightOn = false;
     toast("握拳 · 熄灯");
@@ -725,7 +740,13 @@ function draw() {
   // 7. 预览骨架
   drawPreviewSkeleton();
 
-  // 8. HUD + 浮动提示
+  // 8. 故事层盖在最上面
+  if (story) {
+    drawStory();
+    return;
+  }
+
+  // 9. HUD + 浮动提示
   updateHUD();
   drawToast();
 }
@@ -753,6 +774,7 @@ function mouseDragged() {
 
 function mousePressed() {
   lastMouseMoveAt = performance.now();
+  if (story) advanceStory();
 }
 
 function mouseWheel(event) {
@@ -762,6 +784,10 @@ function mouseWheel(event) {
 }
 
 function keyPressed() {
+  if (story) {
+    if (key === " ") advanceStory();
+    return false;
+  }
   if (key === " ") {
     lightOn = !lightOn;
     return false;
@@ -910,6 +936,15 @@ function updateHUD() {
       "场景 " +
       SCENE_LABELS[scene] +
       (scene === "main" ? " · 光斑 " + SHAPE_LABELS[currentShape] + " · 背景 " + bgName : "");
+  }
+
+  if (storyBtnEl) {
+    const show =
+      scene === "kaleido" &&
+      !story &&
+      !unlocked.light &&
+      performance.now() - kaleidoEnterAt > KALEIDO_BTN_DELAY;
+    storyBtnEl.classList.toggle("visible", show);
   }
 
   if (hudPerfEl) {
@@ -1167,14 +1202,16 @@ function makeObject(spread) {
   return {
     x: random(width),
     y: random(height),
-    vx: random(-0.22, 0.22),
-    vy: random(-0.18, 0.18),
+    vx: random(-0.42, 0.42),
+    vy: random(-0.38, 0.38),
     r: random(9, 30),
     rot: random(TWO_PI),
-    spin: random(-0.004, 0.004),
+    spin: random(-0.008, 0.008),
     radii,
     color: OBJ_COLORS[Math.floor(random(OBJ_COLORS.length))],
     phase: random(TWO_PI),
+    bobPhase: random(TWO_PI),
+    bobSpeed: random(0.25, 0.6),
     depth: random(0.55, 1),
   };
 }
@@ -1194,12 +1231,15 @@ function drawObjects() {
   const r2 = lightRadius * lightRadius;
   const on = lightPower;
 
+  const now = millis() / 1000;
+
   for (let i = 0; i < objects.length; i++) {
     const o = objects[i];
 
-    o.x += o.vx;
-    o.y += o.vy;
-    o.rot += o.spin;
+    // 缓慢的漂浮（正弦摆动叠在匀速漂移上）
+    o.x += o.vx + Math.sin(now * o.bobSpeed + o.bobPhase) * 0.16;
+    o.y += o.vy + Math.cos(now * o.bobSpeed * 0.8 + o.bobPhase) * 0.14;
+
     if (o.x < -40) o.x += width + 80;
     if (o.x > width + 40) o.x -= width + 80;
     if (o.y < -40) o.y += height + 80;
@@ -1208,9 +1248,24 @@ function drawObjects() {
     const dx = o.x - lightX;
     const dy = o.y - lightY;
     const d2 = dx * dx + dy * dy;
-    const glow = d2 < r2 ? Math.pow(1 - Math.sqrt(d2) / lightRadius, 1.6) : 0;
+    const d = Math.sqrt(d2);
 
-    const baseA = (105 + 95 * glow) * lerp(0.6, 1, on) * o.depth;
+    // 被光扫到时：慢慢躲开，转得也快一点 —— 像被惊动的小东西
+    if (d < lightRadius * 0.62) {
+      const near = 1 - d / (lightRadius * 0.62);
+      const push = near * near * 0.5;
+      const ux = d > 0.001 ? dx / d : 0;
+      const uy = d > 0.001 ? dy / d : 0;
+      o.x += ux * push;
+      o.y += uy * push;
+      o.rot += o.spin * (1 + near * 2.5);
+    } else {
+      o.rot += o.spin;
+    }
+
+    const glow = d2 < r2 ? Math.pow(1 - d / lightRadius, 1.6) : 0;
+
+    const baseA = (125 + 100 * glow) * lerp(0.62, 1, on) * (0.62 + o.depth * 0.38);
     if (baseA < 1) continue;
 
     // 被照到时颜色往暖白靠一点
@@ -1423,6 +1478,7 @@ let grains = [];
 
 function initSand() {
   grains = [];
+  resetSandStrokes();
   // 均匀铺一层"沙床"，每粒沙有自己的家，被拨开后会被拉回去
   const step = 26;
   for (let y = 0; y < height; y += step) {
@@ -1442,6 +1498,8 @@ function initSand() {
 }
 
 function drawSandScene(dt) {
+  trackSandStrokes();
+
   const hx = lightX;
   const hy = lightY;
   const R = Math.max(170, lightRadius * 1.6);
@@ -1522,6 +1580,7 @@ let kaleidoRot = 0;
 function initKaleido() {
   kaleidoTrail = [];
   kaleidoRot = 0;
+  kaleidoEnterAt = performance.now();
 }
 
 function drawKaleidoScene(dt) {
@@ -1639,6 +1698,13 @@ function drawCatchScene(dt) {
         catchScore++;
         catchHeld = null;
         spawnTarget();
+
+        if (catchScore >= CATCH_STORY_SCORE && !unlocked.forest && !story) {
+          openStory("forest", () => {
+            unlocked.forest = true;
+            checkAllUnlocked();
+          });
+        }
       }
     }
   }
@@ -1690,6 +1756,249 @@ function drawCatchScene(dt) {
 }
 
 // ============================================================
+//  叙事层
+//  开场、三段世界往事、结局，都是同一套"黑幕 + 金色文字 + 浮尘"的呈现
+// ============================================================
+const CHAR_MS = 62;          // 每个字浮现的间隔
+const STORY_HOLD_MS = 4200;  // 文字全部浮现后停留多久自动继续
+
+const STORIES = {
+  intro: {
+    color: [234, 209, 156],
+    lines: [
+      "你好啊，误入此地的年轻人。",
+      "欢迎来到这座古城。",
+      "",
+      "如今，以手为光，",
+      "去探索它的奥秘吧。",
+    ],
+  },
+  sand: {
+    color: [218, 178, 116],
+    lines: [
+      "很久以前，这里曾是一片葱郁的森林。",
+      "人们伐木、开垦、烧荒，",
+      "以为富足没有尽头。",
+      "",
+      "风先带走了树，随后带走了水；",
+      "最后，黄沙掩埋了宫殿与街市。",
+      "沙之国，从此只剩风声。",
+    ],
+  },
+  light: {
+    color: [158, 208, 202],
+    lines: [
+      "光之国的人们日出而作，日落而息。",
+      "直到有人点亮了第一盏不灭的灯。",
+      "",
+      "夜被驱散，白昼被无限拉长，",
+      "人们不再休息，也不再抬头看星星。",
+      "天空亮得再也分不出昼夜，",
+      "光之国在无休止的劳作里黯淡下去。",
+    ],
+  },
+  forest: {
+    color: [196, 168, 218],
+    lines: [
+      "森之国的人以捕猎为生。",
+      "他们的箭越来越准，欲望也越来越大。",
+      "",
+      "当最后一只鹿倒下，森林安静得可怕。",
+      "没有猎物的猎人，被饥饿与风沙吞没。",
+      "森之国，只留下一片沉默的树桩。",
+    ],
+  },
+  finale: {
+    color: [234, 209, 156],
+    lines: [
+      "恭喜你，探险者。",
+      "这座古城的秘密，你已经一一知晓。",
+      "接下来，请尽情自由探索吧。",
+    ],
+  },
+};
+
+let story = null;
+const unlocked = { sand: false, light: false, forest: false };
+let finaleShown = false;
+
+function openStory(key, onClose) {
+  const def = STORIES[key];
+  if (!def) return;
+
+  const specks = [];
+  for (let i = 0; i < 70; i++) {
+    specks.push({
+      x: random(width),
+      y: random(height),
+      vx: random(-0.42, 0.42),
+      vy: random(-0.22, 0.22),
+      s: random(0.7, 2.4),
+      a: random(35, 140),
+      phase: random(TWO_PI),
+    });
+  }
+
+  story = {
+    key,
+    def,
+    t0: performance.now(),
+    total: def.lines.reduce((n, l) => n + l.length, 0),
+    specks,
+    onClose: onClose || null,
+  };
+
+  if (hudEl) hudEl.style.opacity = "0";
+  if (storyBtnEl) storyBtnEl.classList.remove("visible");
+  if (video && video.classList) video.classList.remove("visible");
+  const camOv = document.getElementById("cam-overlay");
+  if (camOv) camOv.classList.remove("visible");
+}
+
+function closeStory() {
+  const s = story;
+  story = null;
+  if (hudEl) hudEl.style.opacity = "";
+  if (started) {
+    if (video && video.classList) video.classList.add("visible");
+    const camOv = document.getElementById("cam-overlay");
+    if (camOv) camOv.classList.add("visible");
+  }
+  if (s && s.onClose) s.onClose();
+}
+
+// 点一下：先跳到全文，再点一下关闭
+function advanceStory() {
+  if (!story) return;
+  const full = story.total * CHAR_MS;
+  const elapsed = performance.now() - story.t0;
+  if (elapsed < full) story.t0 = performance.now() - full;
+  else closeStory();
+}
+
+function drawStory() {
+  if (!story) return;
+
+  const now = performance.now();
+  const col = story.def.color;
+
+  noStroke();
+  fill(0, 0, 0, 252);
+  rect(0, 0, width, height);
+
+  // 浮尘：像被一束光照着的沙
+  const drift = story.key === "sand" ? 1.5 : 0.45;
+  for (let i = 0; i < story.specks.length; i++) {
+    const p = story.specks[i];
+    p.x += p.vx * drift + Math.sin(now / 2600 + p.phase) * 0.12;
+    p.y += p.vy * drift;
+    if (p.x < -10) p.x = width + 10;
+    if (p.x > width + 10) p.x = -10;
+    if (p.y < -10) p.y = height + 10;
+    if (p.y > height + 10) p.y = -10;
+    fill(col[0], col[1], col[2], p.a * 0.45);
+    circle(p.x, p.y, p.s);
+  }
+
+  // 逐字浮现
+  const elapsed = now - story.t0;
+  let shown = Math.floor(elapsed / CHAR_MS);
+  const size = width < 640 ? 15 : 19;
+  const lineH = size * 2.15;
+  const totalH = story.def.lines.length * lineH;
+
+  push();
+  textAlign(CENTER, TOP);
+  textSize(size);
+  let y = height / 2 - totalH / 2 + 8;
+
+  for (let i = 0; i < story.def.lines.length; i++) {
+    const line = story.def.lines[i];
+    const n = Math.max(0, Math.min(shown, line.length));
+    shown -= line.length;
+    if (n > 0) {
+      fill(col[0], col[1], col[2], 234);
+      text(line.slice(0, n), width / 2, y);
+    }
+    y += lineH;
+    if (shown <= 0) break;
+  }
+
+  if (elapsed > story.total * CHAR_MS + 600) {
+    fill(col[0], col[1], col[2], 110 + 55 * Math.sin(now / 620));
+    textSize(11);
+    text("轻触 / 空格 继续", width / 2, height - 56);
+  }
+  pop();
+
+  if (elapsed > story.total * CHAR_MS + STORY_HOLD_MS) closeStory();
+}
+
+function allStoriesUnlocked() {
+  return unlocked.sand && unlocked.light && unlocked.forest;
+}
+
+function checkAllUnlocked() {
+  if (finaleShown || !allStoriesUnlocked()) return;
+  finaleShown = true;
+  setTimeout(() => openStory("finale"), 800);
+}
+
+// ------------------------------------------------------------
+//  沙之国：手掌匀速左右擦三下
+// ------------------------------------------------------------
+let sandDir = 0;
+let sandAcc = 0;
+let sandStrokes = 0;
+let sandLastX = null;
+
+function resetSandStrokes() {
+  sandDir = 0;
+  sandAcc = 0;
+  sandStrokes = 0;
+  sandLastX = null;
+}
+
+function trackSandStrokes() {
+  if (story || unlocked.sand) return;
+  if (sandLastX === null) {
+    sandLastX = lightX;
+    return;
+  }
+
+  const dx = lightX - sandLastX;
+  sandLastX = lightX;
+  if (Math.abs(dx) < 0.8) return;
+
+  const dir = Math.sign(dx);
+  if (dir !== sandDir) {
+    if (sandDir !== 0 && sandAcc > width * 0.1) {
+      sandStrokes++;
+      if (sandStrokes >= 3) {
+        openStory("sand", () => {
+          unlocked.sand = true;
+          checkAllUnlocked();
+        });
+        return;
+      }
+    }
+    sandDir = dir;
+    sandAcc = 0;
+  }
+  sandAcc += Math.abs(dx);
+}
+
+// ------------------------------------------------------------
+//  光之国：在万花筒里待满 5 秒，浮现按钮
+// ------------------------------------------------------------
+const KALEIDO_BTN_DELAY = 5000;
+let kaleidoEnterAt = 0;
+
+// ------------------------------------------------------------
+//  森之国：抓光点累计到这个分数
+// ------------------------------------------------------------
+const CATCH_STORY_SCORE = 8;
+// ============================================================
 //  手电筒遮罩
 //  整块画布盖一层"纯背景色"，只在光斑位置用径向渐变挖一个软边洞，
 //  于是没照到的地方什么都看不见，照到才显形。
@@ -1722,16 +2031,16 @@ function drawMaskOverlay() {
 
   const power = constrain(lightPower, 0, 1);
   if (power > 0.01) {
-    const lr = Math.max(40, lightRadius * 1.22);
+    const lr = Math.max(38, lightRadius * 0.92);
 
     ctx.globalCompositeOperation = "destination-out";
     ctx.globalAlpha = power;
 
     const grad = ctx.createRadialGradient(lightX, lightY, lr * 0.25, lightX, lightY, lr);
     grad.addColorStop(0, "rgba(0,0,0,1)");
-    grad.addColorStop(0.66, "rgba(0,0,0,0.98)");
-    grad.addColorStop(0.86, "rgba(0,0,0,0.6)");
-    grad.addColorStop(0.95, "rgba(0,0,0,0.2)");
+    grad.addColorStop(0.7, "rgba(0,0,0,0.98)");
+    grad.addColorStop(0.87, "rgba(0,0,0,0.6)");
+    grad.addColorStop(0.95, "rgba(0,0,0,0.18)");
     grad.addColorStop(1, "rgba(0,0,0,0)");
 
     ctx.fillStyle = grad;
@@ -1855,8 +2164,8 @@ function drawLight(power) {
   if (currentShape === "circle") {
     for (let i = 0; i < CIRCLE_LAYERS.length; i++) {
       const L = CIRCLE_LAYERS[i];
-      fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power * 0.3);
-      ellipse(lightX, lightY, lightRadius * L.k * 1.6);
+      fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power * 0.45);
+      ellipse(lightX, lightY, lightRadius * L.k * 1.15);
     }
     return;
   }
