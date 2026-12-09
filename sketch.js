@@ -1187,15 +1187,18 @@ function waitForVideo(maxMs = 6000) {
 //  被光斑照到会变亮、微微放大
 // ============================================================
 const OBJ_COUNT = 44;
+// 古埃及矿物色：赭金 / 青金石 / 绿松石 / 赤陶 / 橄榄石 / 象牙 / 赭红
 const OBJ_COLORS = [
-  [214, 178, 120], // 沙金
-  [126, 186, 180], // 青
-  [178, 154, 208], // 紫
-  [216, 164, 130], // 陶土
-  [138, 168, 216], // 石板蓝
-  [170, 196, 140], // 苔
-  [214, 150, 164], // 藕
+  [206, 168, 104],
+  [96, 128, 190],
+  [92, 168, 156],
+  [186, 104, 78],
+  [150, 160, 110],
+  [206, 196, 168],
+  [168, 92, 96],
 ];
+// 象形文字符号
+const GLYPHS = ["ankh", "eye", "feather", "water", "sun", "bird", "djed", "scarab"];
 let objects = [];
 
 function initObjects() {
@@ -1205,18 +1208,15 @@ function initObjects() {
 }
 
 function makeObject(spread) {
-  const n = Math.floor(random(5, 8));
-  const radii = [];
-  for (let i = 0; i < n; i++) radii.push(random(0.62, 1.18));
   return {
     x: random(width),
     y: random(height),
     vx: random(-0.42, 0.42),
     vy: random(-0.38, 0.38),
-    r: random(9, 30),
+    r: random(13, 34),
     rot: random(TWO_PI),
     spin: random(-0.008, 0.008),
-    radii,
+    glyph: GLYPHS[Math.floor(random(GLYPHS.length))],
     color: OBJ_COLORS[Math.floor(random(OBJ_COLORS.length))],
     phase: random(TWO_PI),
     bobPhase: random(TWO_PI),
@@ -1225,20 +1225,77 @@ function makeObject(spread) {
   };
 }
 
-function drawPolygon(cx, cy, R, rot, radii, rgb, alpha) {
-  fill(rgb[0], rgb[1], rgb[2], alpha);
-  beginShape();
-  for (let i = 0; i < radii.length; i++) {
-    const a = rot + (i / radii.length) * TWO_PI;
-    vertex(cx + Math.cos(a) * R * radii[i], cy + Math.sin(a) * R * radii[i]);
+// ------------------------------------------------------------
+//  象形符号线稿：单位半径 1，调用方用 scale(R) 缩放
+// ------------------------------------------------------------
+function drawGlyph(kind, x, y, R, rot, rgb, alpha) {
+  push();
+  translate(x, y);
+  rotate(rot);
+  scale(R);
+  stroke(rgb[0], rgb[1], rgb[2], alpha);
+  strokeWeight(0.13);
+  strokeCap(ROUND);
+  noFill();
+
+  if (kind === "ankh") {
+    ellipse(0, -0.42, 0.52, 0.66);
+    line(0, -0.08, 0, 0.92);
+    line(-0.44, 0.14, 0.44, 0.14);
+  } else if (kind === "eye") {
+    arc(-0.05, 0, 1.0, 0.62, PI * 1.02, PI * 1.98);
+    arc(-0.05, 0, 1.0, 0.62, PI * 0.02, PI * 0.98);
+    circle(0.06, 0, 0.3);
+    line(0.52, 0.02, 0.98, 0.34);
+  } else if (kind === "feather") {
+    ellipse(0, 0, 0.46, 1.6);
+    line(0, -0.72, 0, 0.72);
+  } else if (kind === "water") {
+    for (let i = -1; i <= 1; i++) {
+      beginShape();
+      for (let k = 0; k <= 8; k++) {
+        vertex(-0.82 + k * 0.2, i * 0.42 + Math.sin(k * 0.85) * 0.11);
+      }
+      endShape();
+    }
+  } else if (kind === "sun") {
+    circle(0, 0, 0.5);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TWO_PI;
+      line(Math.cos(a) * 0.42, Math.sin(a) * 0.42, Math.cos(a) * 0.95, Math.sin(a) * 0.95);
+    }
+  } else if (kind === "bird") {
+    beginShape();
+    vertex(-0.8, 0.5);
+    vertex(-0.3, -0.1);
+    vertex(0.0, -0.52);
+    vertex(0.26, -0.3);
+    vertex(0.56, -0.44);
+    vertex(0.38, 0.06);
+    vertex(0.72, 0.54);
+    endShape();
+  } else if (kind === "djed") {
+    line(0, -0.95, 0, 0.95);
+    for (let i = 0; i < 4; i++) {
+      const yy = -0.58 + i * 0.26;
+      line(-0.32, yy, 0.32, yy);
+    }
+  } else if (kind === "scarab") {
+    ellipse(0, 0, 0.7, 1.02);
+    line(0, -0.5, 0, 0.5);
+    line(-0.33, -0.34, -0.76, -0.12);
+    line(0.33, -0.34, 0.76, -0.12);
+    line(-0.33, 0.26, -0.76, 0.48);
+    line(0.33, 0.26, 0.76, 0.48);
+    circle(0, -0.62, 0.26);
   }
-  endShape(CLOSE);
+  pop();
 }
 
 function drawObjects() {
-  noStroke();
   const r2 = lightRadius * lightRadius;
   const on = lightPower;
+  const reveal = lightRadius * 1.9; // 光外的看不见，直接跳过，省性能
 
   const now = millis() / 1000;
 
@@ -1259,7 +1316,7 @@ function drawObjects() {
     const d2 = dx * dx + dy * dy;
     const d = Math.sqrt(d2);
 
-    // 被光扫到时：慢慢躲开，转得也快一点 —— 像被惊动的小东西
+    // 被光扫到时：慢慢躲开，转得也快一点
     if (d < lightRadius * 0.62) {
       const near = 1 - d / (lightRadius * 0.62);
       const push = near * near * 0.5;
@@ -1272,23 +1329,24 @@ function drawObjects() {
       o.rot += o.spin;
     }
 
-    const glow = d2 < r2 ? Math.pow(1 - d / lightRadius, 1.6) : 0;
+    if (d > reveal) continue;
 
-    const baseA = (125 + 100 * glow) * lerp(0.62, 1, on) * (0.62 + o.depth * 0.38);
+    const glow = d2 < r2 ? Math.pow(1 - d / lightRadius, 1.6) : 0;
+    const baseA = (150 + 105 * glow) * lerp(0.6, 1, on) * (0.6 + o.depth * 0.4);
     if (baseA < 1) continue;
 
     // 被照到时颜色往暖白靠一点
-    const cr = lerp(o.color[0], 255, glow * 0.55);
-    const cg = lerp(o.color[1], 244, glow * 0.55);
-    const cb = lerp(o.color[2], 214, glow * 0.55);
+    const cr = lerp(o.color[0], 255, glow * 0.5);
+    const cg = lerp(o.color[1], 244, glow * 0.5);
+    const cb = lerp(o.color[2], 214, glow * 0.5);
 
-    drawPolygon(o.x, o.y, o.r * (1 + glow * 0.22), o.rot, o.radii, [cr, cg, cb], baseA);
+    drawGlyph(o.glyph, o.x, o.y, o.r * (1 + glow * 0.2), o.rot, [cr, cg, cb], baseA);
 
-    // 光晕里再加一圈更淡的外扩，像被点亮了
-    if (glow > 0.35) {
-      drawPolygon(
-        o.x, o.y, o.r * (1.7 + glow * 0.4), o.rot, o.radii,
-        [cr, cg, cb], baseA * 0.22
+    // 被点亮时外面再套一层淡淡的同样符号
+    if (glow > 0.4) {
+      drawGlyph(
+        o.glyph, o.x, o.y, o.r * (1.55 + glow * 0.35), o.rot,
+        [cr, cg, cb], baseA * 0.18
       );
     }
   }
@@ -1299,16 +1357,16 @@ function drawObjects() {
 // ============================================================
 const SPECIAL_DEFS = [
   {
-    key: "sand", title: "流沙", space: "sand",
-    color: [206, 170, 110], bg: [26, 20, 14], shape: "hexagon",
+    key: "sand", title: "流沙", space: "sand", kind: "vortex",
+    color: [214, 172, 96], bg: [26, 20, 14],
   },
   {
-    key: "kaleido", title: "万花筒", space: "kaleido",
-    color: [126, 172, 168], bg: [10, 23, 24], shape: "star",
+    key: "kaleido", title: "万花筒", space: "kaleido", kind: "sun",
+    color: [92, 122, 196], bg: [10, 16, 38],
   },
   {
-    key: "catch", title: "抓光点", space: "catch",
-    color: [168, 144, 192], bg: [19, 15, 27], shape: "circle",
+    key: "catch", title: "抓光点", space: "catch", kind: "jackal",
+    color: [92, 168, 128], bg: [9, 24, 18],
   },
 ];
 
@@ -1323,7 +1381,7 @@ function initSpecials() {
     y: height * (i === 1 ? 0.66 : 0.3),
     vx: random(-0.12, 0.12),
     vy: random(-0.08, 0.08),
-    r: 54,
+    r: 80,
     rot: random(TWO_PI),
     spin: random(-0.002, 0.002),
     phase: random(TWO_PI),
@@ -1359,41 +1417,194 @@ function updateSpecials() {
         hoveredSpecial.def.color,
         14
       );
-      toast("比耶进入「" + hoveredSpecial.def.title + "」");
+
     }
   } else {
     lastHoverKey = "";
   }
 }
 
+// ------------------------------------------------------------
+//  三个特殊图形的本体
+// ------------------------------------------------------------
+function drawVortex(R, col, t, a) {
+  // 金色漩涡：三条螺旋 + 中心亮核
+  push();
+  rotate(t * 0.6);
+  noFill();
+  stroke(col[0], col[1], col[2], 205 * a);
+  strokeWeight(2.2);
+  for (let arm = 0; arm < 3; arm++) {
+    beginShape();
+    for (let s = 0; s <= 26; s++) {
+      const ang = s * 0.22;
+      const rr = R * 0.12 + ang * R * 0.14;
+      vertex(Math.cos(ang + arm * 2.09) * rr, Math.sin(ang + arm * 2.09) * rr);
+    }
+    endShape();
+  }
+  noStroke();
+  fill(col[0], col[1], col[2], 225 * a);
+  circle(0, 0, R * 0.22);
+  fill(255, 240, 200, 130 * a);
+  circle(0, 0, R * 0.1);
+  pop();
+}
+
+function drawSunDisc(R, col, t, a) {
+  // 太阳纹：中心圆盘 + 十六道光芒
+  push();
+  rotate(t * 0.12);
+  noStroke();
+  fill(col[0], col[1], col[2], 40 * a);
+  circle(0, 0, R * 1.3);
+  fill(col[0], col[1], col[2], 80 * a);
+  circle(0, 0, R * 0.62);
+
+  fill(col[0], col[1], col[2], 185 * a);
+  for (let i = 0; i < 16; i++) {
+    push();
+    rotate((i / 16) * TWO_PI);
+    triangle(R * 0.5, -R * 0.055, R * 0.5, R * 0.055, R * 1.1, 0);
+    pop();
+  }
+
+  fill(255, 238, 196, 210 * a);
+  circle(0, 0, R * 0.3);
+  pop();
+}
+
+// 狼头侧脸剪影（朝左）：吻、额、竖耳、后颈，一块完整轮廓
+const WOLF_HEAD = [
+  [-1.20, 0.02],  // 鼻梁
+  [-0.55, -0.10], // 吻上缘 / 额段
+  [-0.30, -0.26], // 眉骨
+  [-0.10, -0.44], // 额
+  [0.00, -0.46],  // 耳前根
+  [0.14, -1.18],  // 耳尖
+  [0.40, -0.46],  // 耳后根
+  [0.58, -0.20],  // 后脑
+  [0.52, 0.30],   // 面颊后缘
+  [0.46, 0.98],   // 颈底后
+  [0.02, 0.98],   // 颈底前
+  [-0.14, 0.40],  // 喉
+  [-0.34, 0.26],  // 下颌
+  [-1.14, 0.20],  // 吻下缘
+];
+
+function wolfPath(R) {
+  beginShape();
+  for (let i = 0; i < WOLF_HEAD.length; i++) {
+    vertex(WOLF_HEAD[i][0] * R, WOLF_HEAD[i][1] * R);
+  }
+  endShape(CLOSE);
+}
+
+function drawJackalHead(R, col, t, a) {
+  // 兽首：朝左的狼头侧影
+  push();
+  rotate(sin(t * 0.35) * 0.05);
+
+  // 后面那只耳朵（先画，露出一点点）
+  fill(col[0] * 0.85, col[1] * 0.85, col[2] * 0.85, 120 * a);
+  noStroke();
+  beginShape();
+  vertex(R * 0.44, -0.34);
+  vertex(R * 0.62, -0.92);
+  vertex(R * 0.70, -0.22);
+  endShape(CLOSE);
+
+  // 整体剪影（填充 + 描边一次画完）
+  fill(col[0], col[1], col[2], 138 * a);
+  stroke(col[0], col[1], col[2], 225 * a);
+  strokeWeight(2.4);
+  wolfPath(R);
+
+  // 耳内阴影
+  noStroke();
+  fill(col[0] * 0.55, col[1] * 0.55, col[2] * 0.55, 150 * a);
+  beginShape();
+  vertex(R * 0.02, -0.55);
+  vertex(R * 0.13, -1.02);
+  vertex(R * 0.30, -0.52);
+  endShape(CLOSE);
+
+  // 后颈的毛
+  fill(col[0], col[1], col[2], 138 * a);
+  noStroke();
+  beginShape();
+  vertex(R * 0.56, 0.02);
+  vertex(R * 0.74, 0.16);
+  vertex(R * 0.54, 0.30);
+  endShape(CLOSE);
+  beginShape();
+  vertex(R * 0.52, 0.42);
+  vertex(R * 0.70, 0.58);
+  vertex(R * 0.50, 0.68);
+  endShape(CLOSE);
+
+  // 下颌线
+  stroke(col[0] * 0.6, col[1] * 0.6, col[2] * 0.6, 160 * a);
+  strokeWeight(1.4);
+  line(R * -0.34, R * 0.26, R * -0.02, R * 0.55);
+  noStroke();
+
+  // 眼睛：一小道琥珀色的光
+  fill(255, 224, 158, 230 * a);
+  ellipse(-R * 0.28, -R * 0.16, R * 0.16, R * 0.09);
+  fill(120, 70, 30, 220 * a);
+  circle(-R * 0.28, -R * 0.16, R * 0.05);
+
+  // 鼻尖
+  fill(col[0] * 0.5, col[1] * 0.5, col[2] * 0.5, 220 * a);
+  circle(-R * 1.15, R * 0.10, R * 0.09);
+  pop();
+}
+
 function drawSpecial(sp, hover, t) {
   const def = sp.def;
-  const pulse = 1 + Math.sin(t * 1.3 + sp.phase) * 0.04;
+  const col = def.color;
+  const pulse = 1 + Math.sin(t * 1.2 + sp.phase) * 0.035;
   const R = sp.r * pulse;
 
-  // 外圈柔光（只铺两层，避免变成一个大光球）
+  // 外圈柔光
   noStroke();
-  for (let i = 0; i < 2; i++) {
-    const rr = R * (1.55 - i * 0.32);
-    fill(def.color[0], def.color[1], def.color[2], hover ? 12 : 8);
-    circle(sp.x, sp.y, rr * 2);
+  for (let i = 0; i < 3; i++) {
+    fill(col[0], col[1], col[2], (hover ? 10 : 7) * (1 + i * 0.35));
+    circle(sp.x, sp.y, R * (2.4 - i * 0.5));
   }
 
-  // 环上的小点，提示"这是可以进去的"
+  // 环绕的光粒子
+  const count = 16;
+  for (let i = 0; i < count; i++) {
+    const a = t * 0.5 + (i / count) * TWO_PI;
+    const rr = R * (1.42 + Math.sin(t * 0.9 + i) * 0.09);
+    fill(col[0], col[1], col[2], hover ? 210 : 130);
+    circle(sp.x + Math.cos(a) * rr, sp.y + Math.sin(a) * rr * 0.92, hover ? 3.4 : 2.2);
+  }
+
+  const a = hover ? 1 : 0.74;
   push();
   translate(sp.x, sp.y);
-  rotate(sp.rot + t * 0.25);
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * TWO_PI;
-    fill(def.color[0], def.color[1], def.color[2], hover ? 190 : 95);
-    circle(Math.cos(a) * R * 1.4, Math.sin(a) * R * 1.4, hover ? 3.2 : 2);
+  if (def.kind === "vortex") drawVortex(R, col, t + sp.phase, a);
+  else if (def.kind === "sun") drawSunDisc(R, col, t + sp.phase, a);
+  else drawJackalHead(R, col, t + sp.phase, a);
+  pop();
+}
+
+// 转场用：把特殊图形放大成剪影
+function drawSpecialSilhouette(sp, R, alpha) {
+  const def = sp.def;
+  push();
+  translate(sp.x, sp.y);
+  noStroke();
+  fill(def.bg[0], def.bg[1], def.bg[2], alpha);
+  if (def.kind === "jackal") {
+    wolfPath(R);
+  } else {
+    circle(0, 0, R * 2);
   }
   pop();
-
-  // 本体
-  const bodyA = hover ? 90 : 55;
-  drawShape(def.shape, sp.x, sp.y, R, def.color, bodyA);
-  drawShape(def.shape, sp.x, sp.y, R * 0.5, def.color.map((v) => Math.min(255, v + 45)), bodyA * 0.9);
 }
 
 function drawSpecialShapes(t) {
@@ -1478,7 +1689,7 @@ function drawTransition() {
     // 特殊图形放大，直到把整个画面盖住
     const sp = tr.sp;
     const R = sp.r * lerp(1, 26, e);
-    drawShape(sp.def.shape, sp.x, sp.y, R, sp.def.bg, 255);
+    drawSpecialSilhouette(sp, R, 255);
   } else {
     // 退出：整屏淡出回主界面
     noStroke();
@@ -1613,11 +1824,11 @@ function drawKaleidoScene(dt) {
   while (kaleidoTrail.length && now - kaleidoTrail[0].t > 5000) kaleidoTrail.shift();
 
   const pal = [
-    [126, 172, 168],
-    [168, 144, 192],
-    [206, 170, 110],
-    [150, 186, 190],
-    [196, 160, 176],
+    [92, 122, 196],
+    [140, 168, 220],
+    [206, 170, 104],
+    [76, 106, 170],
+    [188, 154, 96],
   ];
   const SECT = 10;
 
@@ -1662,7 +1873,7 @@ function drawKaleidoScene(dt) {
   pop();
 
   for (let i = 3; i >= 1; i--) {
-    fill(150, 202, 198, 7 * i);
+    fill(120, 158, 214, 7 * i);
     circle(lightX, lightY, 52 * i);
   }
 }
@@ -1734,15 +1945,19 @@ function drawCatchScene(dt) {
     const near = Math.hypot(t.x - lightX, t.y - lightY) < t.r + 30;
 
     for (let k = 3; k >= 1; k--) {
-      fill(196, 176, 238, (near ? 22 : 12) * k * (0.6 + pulse * 0.6));
+      fill(168, 214, 186, (near ? 22 : 12) * k * (0.6 + pulse * 0.6));
       circle(t.x, t.y, t.r * (k + 1) * 0.9);
     }
     noFill();
-    stroke(226, 212, 250, near ? 230 : 150);
+    // 外圈一道细金环，像镶了金的护符
+    stroke(206, 170, 104, near ? 190 : 110);
+    strokeWeight(1);
+    circle(t.x, t.y, t.r * (1.7 + pulse * 0.1));
+    stroke(196, 236, 208, near ? 230 : 150);
     strokeWeight(1.6 + pulse);
     circle(t.x, t.y, t.r * (1.35 + pulse * 0.12));
     noStroke();
-    fill(238, 228, 255, near ? 255 : 200);
+    fill(228, 248, 232, near ? 255 : 200);
     circle(t.x, t.y, t.r * (0.34 + pulse * 0.1));
   }
 
@@ -1754,21 +1969,21 @@ function drawCatchScene(dt) {
       continue;
     }
     noFill();
-    stroke(224, 210, 252, 210 * (1 - k));
+    stroke(200, 240, 214, 210 * (1 - k));
     strokeWeight(2);
     circle(b.x, b.y, b.r * 2 * (1 + k * 2.4));
     noStroke();
   }
 
   for (let k = 3; k >= 1; k--) {
-    fill(202, 192, 242, 7 * k);
+    fill(150, 208, 176, 7 * k);
     circle(lightX, lightY, 48 * k);
   }
 
   push();
   textAlign(CENTER, TOP);
   textSize(15);
-  fill(238, 232, 252, 215);
+  fill(222, 246, 228, 215);
   text("抓住 " + catchScore, width / 2, 24);
   pop();
 }
@@ -1968,7 +2183,7 @@ const STORIES = {
     ],
   },
   light: {
-    color: [158, 208, 202],
+    color: [150, 178, 226],
     lines: [
       "光之国的人们日出而作，日落而息。",
       "直到有人点亮了第一盏不灭的灯。",
@@ -1980,7 +2195,7 @@ const STORIES = {
     ],
   },
   forest: {
-    color: [196, 168, 218],
+    color: [150, 200, 165],
     lines: [
       "森之国的人以捕猎为生。",
       "他们的箭越来越准，欲望也越来越大。",

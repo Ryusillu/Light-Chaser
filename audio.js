@@ -1,15 +1,13 @@
 // ============================================================
 //  Music —— 程序化背景音乐（Web Audio 实时合成，不需要任何音频文件）
 //
-//  五段情绪，对应五个板块：
-//    main     主界面：暖色 pad + 稀疏铃音，慢
-//    sand     流沙：低音持续 + 风噪，更空
-//    kaleido  万花筒：高音区分解和弦，闪烁
-//    catch    抓光点：轻快的拨弦
+//  这一版改成古埃及风格：Hijaz / 双和声调式、乌德琴拨弦、
+//  奈伊笛、手鼓（doum / tek）。五段情绪对应五个板块：
+//    main     主界面：慢速乌德 + 奈伊 + 稀疏手鼓
+//    sand     流沙：更低更空，风声明显
+//    kaleido  万花筒：快速的卡农琴分解和弦
+//    catch    抓光点：林子里的鸟叫 + 落叶声
 //    clover   四叶草彩蛋：明亮、上扬
-//
-//  浏览器要求先有用户手势才能出声，所以在「开启摄像头」时初始化。
-//  想换成真实音乐：把 Music.play 换成 <audio> 的换源即可，接口不变。
 // ============================================================
 const Music = (() => {
   let ctx = null;
@@ -17,6 +15,7 @@ const Music = (() => {
   let reverb = null;
   let convolver = null;
   let noiseGain = null;
+  let noiseFilter = null;
   let timer = null;
 
   let moodName = "main";
@@ -25,49 +24,59 @@ const Music = (() => {
   let nextTime = 0;
   let muted = false;
   let started = false;
-  let volume = 0.7;   // 0~1，由设置面板控制
+  let volume = 0.7; // 0~1，由设置面板控制
 
-  // bpm / root(midi) / scale(半音) / pad(相对 root 的和弦音) / 音色参数
+  const MASTER = 0.18;
+
+  // 埃及调式：Hijaz（1 b2 3 4 5 b6 7）最像"中东 / 古埃及"味道
+  const HIJAZ = [0, 1, 4, 5, 7, 8, 10];
+  const DOUBLE_HARMONIC = [0, 1, 4, 5, 7, 8, 11];
+  const NILE = [0, 2, 4, 5, 7, 9];
+
   const MOODS = {
     main: {
-      bpm: 56, root: 50,
-      scale: [0, 3, 5, 7, 10],
+      bpm: 62, root: 50,
+      scale: HIJAZ,
       pad: [-12, 0, 7],
-      bellProb: 0.07, pluckProb: 0,
-      filter: 900, noise: 0.012,
+      oudProb: 0.12, neyProb: 0.06, bellProb: 0.03,
+      doum: [0, 8], tek: [4, 12],
+      filter: 1400, noise: 0.008, chirpProb: 0,
     },
     sand: {
-      bpm: 46, root: 45,
-      scale: [0, 5, 7, 10, 12],
+      bpm: 50, root: 45,
+      scale: HIJAZ,
       pad: [-12, 0, 5],
-      bellProb: 0.05, pluckProb: 0,
-      filter: 620, noise: 0.05,
+      oudProb: 0.05, neyProb: 0.09, bellProb: 0.02,
+      doum: [0, 10], tek: [],
+      filter: 880, noise: 0.06, chirpProb: 0,
     },
     kaleido: {
       bpm: 84, root: 64,
-      scale: [0, 2, 4, 7, 9],
+      scale: DOUBLE_HARMONIC,
       pad: [-12, 0, 4, 7],
-      bellProb: 0.17, pluckProb: 0,
-      filter: 2400, noise: 0.008,
+      oudProb: 0.32, neyProb: 0.02, bellProb: 0.07,
+      doum: [0, 8], tek: [4, 6, 12, 14],
+      filter: 2600, noise: 0.006, chirpProb: 0,
     },
     catch: {
-      bpm: 100, root: 55,
-      scale: [0, 2, 4, 7, 9],
+      bpm: 96, root: 55,
+      scale: NILE,
       pad: [-12, 0, 7],
-      bellProb: 0.08, pluckProb: 0.24,
-      filter: 1800, noise: 0.008,
+      oudProb: 0.16, neyProb: 0.04, bellProb: 0.05,
+      doum: [0, 8], tek: [4, 12],
+      filter: 2000, noise: 0.022, chirpProb: 0.09,
     },
     clover: {
-      bpm: 112, root: 60,
-      scale: [0, 2, 4, 7, 9],
+      bpm: 108, root: 60,
+      scale: NILE,
       pad: [-12, 0, 4, 7],
-      bellProb: 0.18, pluckProb: 0.15,
-      filter: 2900, noise: 0.006,
+      oudProb: 0.28, neyProb: 0.05, bellProb: 0.08,
+      doum: [0, 8], tek: [4, 6, 12, 14],
+      filter: 2900, noise: 0.006, chirpProb: 0,
     },
   };
 
   const mtof = (n) => 440 * Math.pow(2, (n - 69) / 12);
-  const MASTER = 0.18;
 
   function makeImpulse(seconds, decay) {
     const rate = ctx.sampleRate;
@@ -82,7 +91,7 @@ const Music = (() => {
     return buf;
   }
 
-  // 一段很轻的风噪，给流沙用
+  // 风声 / 树叶声：一段循环的低通白噪声
   function makeNoise() {
     const rate = ctx.sampleRate;
     const len = rate * 4;
@@ -90,7 +99,6 @@ const Music = (() => {
     const data = buf.getChannelData(0);
     let last = 0;
     for (let i = 0; i < len; i++) {
-      // 简单低通白噪声，听起来像风
       last = last * 0.97 + (Math.random() * 2 - 1) * 0.03;
       data[i] = last * 3;
     }
@@ -98,16 +106,16 @@ const Music = (() => {
     src.buffer = buf;
     src.loop = true;
 
-    const filt = ctx.createBiquadFilter();
-    filt.type = "bandpass";
-    filt.frequency.value = 420;
-    filt.Q.value = 0.7;
+    noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = "bandpass";
+    noiseFilter.frequency.value = 420;
+    noiseFilter.Q.value = 0.7;
 
     noiseGain = ctx.createGain();
     noiseGain.gain.value = 0;
 
-    src.connect(filt);
-    filt.connect(noiseGain);
+    src.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
     noiseGain.connect(master);
     src.start();
   }
@@ -143,6 +151,8 @@ const Music = (() => {
   }
 
   // ---------- 音色 ----------
+
+  // 低音持续音（像弓弦 / 底鼓之前的铺底）
   function pad(note, t, dur, gain) {
     const f = mtof(note);
     const env = ctx.createGain();
@@ -169,12 +179,72 @@ const Music = (() => {
     env.connect(reverb);
   }
 
+  // 乌德琴 / 卡农琴：短促的拨弦
+  function oud(note, t, gain) {
+    const f = mtof(note);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(gain, t + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+
+    const filt = ctx.createBiquadFilter();
+    filt.type = "lowpass";
+    filt.frequency.setValueAtTime(3600, t);
+    filt.frequency.exponentialRampToValueAtTime(900, t + 0.5);
+
+    for (let i = 0; i < 2; i++) {
+      const o = ctx.createOscillator();
+      o.type = "triangle";
+      o.frequency.value = f;
+      o.detune.value = i === 0 ? -4 : 5;
+      o.connect(filt);
+      o.start(t);
+      o.stop(t + 0.75);
+    }
+    filt.connect(env);
+    env.connect(master);
+    env.connect(reverb);
+  }
+
+  // 奈伊笛：带气声的长音
+  function ney(note, t, dur, gain) {
+    const f = mtof(note);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(gain, t + 0.35);
+    env.gain.linearRampToValueAtTime(0.0001, t + dur);
+
+    const o = ctx.createOscillator();
+    o.type = "sine";
+    o.frequency.setValueAtTime(f * 0.995, t);
+    o.frequency.linearRampToValueAtTime(f, t + 0.4);
+
+    // 轻微颤音
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 4.6;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = f * 0.006;
+    lfo.connect(lfoGain);
+    lfoGain.connect(o.frequency);
+
+    // 气声
+    const breath = ctx.createGain();
+    breath.gain.value = 0.012;
+
+    o.connect(env);
+    env.connect(master);
+    env.connect(reverb);
+
+    o.start(t); lfo.start(t);
+    o.stop(t + dur + 0.05); lfo.stop(t + dur + 0.05);
+  }
+
   function bell(note, t) {
     const f = mtof(note);
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(0.09, t + 0.01);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + 2.4);
+    env.gain.linearRampToValueAtTime(0.07, t + 0.01);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
 
     const o = ctx.createOscillator();
     o.type = "sine";
@@ -184,7 +254,7 @@ const Music = (() => {
     o2.type = "sine";
     o2.frequency.value = f * 2.005;
     const h = ctx.createGain();
-    h.gain.value = 0.22;
+    h.gain.value = 0.2;
 
     o.connect(env);
     o2.connect(h);
@@ -193,30 +263,71 @@ const Music = (() => {
     env.connect(reverb);
 
     o.start(t); o2.start(t);
-    o.stop(t + 2.5); o2.stop(t + 2.5);
+    o.stop(t + 2.3); o2.stop(t + 2.3);
   }
 
-  function pluck(note, t) {
-    const f = mtof(note);
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(0.085, t + 0.01);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
-
+  // 手鼓：doum 低沉，tek 清脆
+  function doum(t) {
     const o = ctx.createOscillator();
-    o.type = "triangle";
-    o.frequency.value = f;
+    o.type = "sine";
+    o.frequency.setValueAtTime(78, t);
+    o.frequency.exponentialRampToValueAtTime(46, t + 0.28);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(0.22, t + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+
+    o.connect(env);
+    env.connect(master);
+    o.start(t);
+    o.stop(t + 0.4);
+  }
+
+  function tek(t) {
+    const len = Math.floor(ctx.sampleRate * 0.06);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
 
     const filt = ctx.createBiquadFilter();
-    filt.type = "lowpass";
-    filt.frequency.value = 2600;
+    filt.type = "bandpass";
+    filt.frequency.value = 1900;
+    filt.Q.value = 1.2;
 
-    o.connect(filt);
+    const env = ctx.createGain();
+    env.gain.value = 0.12;
+
+    src.connect(filt);
     filt.connect(env);
     env.connect(master);
-    env.connect(reverb);
-    o.start(t);
-    o.stop(t + 0.6);
+    src.start(t);
+  }
+
+  // 鸟叫：两三个快速的滑音
+  function chirp(t) {
+    const base = 2200 + Math.random() * 900;
+    const notes = 2 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < notes; i++) {
+      const start = t + i * 0.075;
+      const o = ctx.createOscillator();
+      o.type = "sine";
+      o.frequency.setValueAtTime(base, start);
+      o.frequency.exponentialRampToValueAtTime(base * 1.35, start + 0.05);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(0.035, start + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.07);
+
+      o.connect(env);
+      env.connect(master);
+      o.start(start);
+      o.stop(start + 0.09);
+    }
   }
 
   // ---------- 调度 ----------
@@ -236,19 +347,30 @@ const Music = (() => {
 
     if (bar === 0) {
       for (let i = 0; i < m.pad.length; i++) {
-        pad(m.root + m.pad[i], t, stepDur * 26, 0.045);
+        pad(m.root + m.pad[i], t, stepDur * 26, 0.042);
       }
     }
     if (bar === 0 || bar === 10) {
-      pad(m.root - 24, t, stepDur * 12, 0.05);
+      pad(m.root - 24, t, stepDur * 12, 0.045);
+    }
+
+    if (m.doum.indexOf(bar) >= 0) doum(t);
+    if (m.tek.indexOf(bar) >= 0) tek(t);
+
+    if (Math.random() < m.oudProb) {
+      const n = m.root + m.scale[Math.floor(Math.random() * m.scale.length)] + (Math.random() < 0.4 ? 12 : 0);
+      oud(n, t + 0.005, 0.055);
+    }
+    if (Math.random() < m.neyProb) {
+      const n = m.root + m.scale[Math.floor(Math.random() * m.scale.length)] + 12;
+      ney(n, t, stepDur * 10, 0.05);
     }
     if (Math.random() < m.bellProb) {
-      const n = m.root + m.scale[Math.floor(Math.random() * m.scale.length)] + (Math.random() < 0.35 ? 12 : 0);
+      const n = m.root + m.scale[Math.floor(Math.random() * m.scale.length)] + 12;
       bell(n, t + 0.01);
     }
-    if (m.pluckProb && Math.random() < m.pluckProb) {
-      const n = m.root + 12 + m.scale[Math.floor(Math.random() * m.scale.length)];
-      pluck(n, t);
+    if (m.chirpProb && Math.random() < m.chirpProb) {
+      chirp(t);
     }
   }
 
@@ -279,6 +401,7 @@ const Music = (() => {
         master.gain.cancelScheduledValues(t);
         master.gain.setTargetAtTime(muted ? 0 : MASTER * volume, t, 0.5);
         if (noiseGain) noiseGain.gain.setTargetAtTime(mood.noise * (muted ? 0 : 1), t, 0.6);
+        if (noiseFilter) noiseFilter.frequency.setTargetAtTime(mood.noise > 0.03 ? 620 : 420, t, 1.2);
       }, 450);
     },
     toggleMute() {
