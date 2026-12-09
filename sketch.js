@@ -195,8 +195,6 @@ let lastMouseMoveAt = -Infinity;
 const MOUSE_TAKEOVER_MS = 1500;
 
 // ---- 碎片系统 ----
-const FRAG_COUNT = 130;
-let fragments = [];
 
 // ---- DOM ----
 let hudEl, hudHandEl, hudGestureEl, hudLightEl, hudModeEl, hudPerfEl, overlayEl, startBtnEl, statusEl;
@@ -212,7 +210,7 @@ function setup() {
   lightY = targetY = height / 2;
   lightRadius = targetRadius = RADIUS_DEFAULT;
 
-  initFragments();
+  initObjects(); initSpecials();
   cacheDomElements();
 
   if (startBtnEl) startBtnEl.addEventListener("click", startCamera);
@@ -316,6 +314,15 @@ async function startCamera() {
     detectWindowStart = performance.now();
     hideOverlay();
     setStatus("");
+
+    // 音乐：必须在用户手势之后才能出声，这里正好是点击后的上下文
+    try {
+      Music.init();
+      Music.play(currentMood());
+    } catch (e) {
+      console.warn("[Light Chaser] 音频初始化失败（可以忽略）：", e);
+    }
+
     console.log(
       `[Light Chaser] 模型就绪：${delegateUsed} delegate，加载 ${modelLoadMs}ms，` +
         `输入 ${video.videoWidth}×${video.videoHeight}`
@@ -632,6 +639,13 @@ function onGestureConfirmed(name) {
     switchShape(false);
   } else if (name === "Pointing_Up") {
     toast("指一指 · 留下光痕");
+  } else if (name === "Victory") {
+    if (scene === "main") {
+      if (hoveredSpecial) enterSpace(hoveredSpecial);
+      else toast("把光斑移到特殊图形上再比耶");
+    } else {
+      exitSpace();
+    }
   }
 }
 
@@ -654,21 +668,54 @@ function draw() {
   lightRadius = lerp(lightRadius, targetRadius, EASE_RADIUS);
   lightPower = lerp(lightPower, lightOn ? 1 : 0, EASE_POWER);
 
-  // 4. 指一指 → 留光痕
-  updateTrail();
+  const dt = Math.min(0.05, (deltaTime || 16) / 1000);
 
-  // 5. 绘制
-  blendMode(ADD);
-  drawImprints();
-  drawFragments();
-  if (lightPower > 0.01) drawLight(lightPower);
-  blendMode(BLEND);
-  drawVignette();
+  // 4. 场景进出
+  if (transition) updateTransition();
 
-  // 6. 预览骨架
+  // 5. 按场景绘制
+  if (scene === "main") {
+    const t = performance.now() / 1000;
+    updateTrail();
+    updateSpecials();
+
+    blendMode(ADD);
+    drawImprints();
+    drawObjects();
+    drawSpecialShapes(t);
+    if (lightPower > 0.01) drawLight(lightPower);
+    blendMode(BLEND);
+
+    drawSpecialHint(t);
+    drawVignette();
+  } else if (scene === "sand") {
+    drawSandScene(dt);
+    drawVignette();
+  } else if (scene === "kaleido") {
+    drawKaleidoScene(dt);
+    drawVignette();
+  } else if (scene === "catch") {
+    drawCatchScene(dt);
+    drawVignette();
+  }
+
+  // 空间内的返回提示
+  if (scene !== "main" && !transition) {
+    push();
+    textAlign(CENTER, BOTTOM);
+    textSize(12);
+    fill(255, 240, 205, 130);
+    text("比耶返回", width / 2, height - 18);
+    pop();
+  }
+
+  // 6. 转场
+  drawTransition();
+
+  // 7. 预览骨架
   drawPreviewSkeleton();
 
-  // 7. HUD + 浮动提示
+  // 8. HUD + 浮动提示
   updateHUD();
   drawToast();
 }
@@ -741,6 +788,21 @@ function keyPressed() {
     usingMirror = !usingMirror;
     syncMirrorClass();
     console.log("[Light Chaser] 镜像：", usingMirror ? "开" : "关");
+    return false;
+  }
+  // V 静音 / 恢复
+  if (key === "v" || key === "V") {
+    const muted = Music.toggleMute();
+    toast(muted ? "静音" : "声音开");
+    return false;
+  }
+  // G 手动进出场景（调试用，正式就比耶）
+  if (key === "g" || key === "G") {
+    if (scene === "main") {
+      enterSpace(hoveredSpecial || specials[0]);
+    } else {
+      exitSpace();
+    }
     return false;
   }
 }
@@ -833,11 +895,11 @@ function updateHUD() {
   }
 
   if (hudModeEl) {
+    const bgName = cloverActive ? "深绿" : BG_PALETTE[bgIndex].name;
     hudModeEl.textContent =
-      "光斑 " +
-      SHAPE_LABELS[currentShape] +
-      " · 背景 " +
-      (cloverActive ? "深绿" : BG_PALETTE[bgIndex].name);
+      "场景 " +
+      SCENE_LABELS[scene] +
+      (scene === "main" ? " · 光斑 " + SHAPE_LABELS[currentShape] + " · 背景 " + bgName : "");
   }
 
   if (hudPerfEl) {
@@ -907,8 +969,29 @@ const LightChaser = {
       shape: currentShape,
       clover: cloverActive,
       background: BG_PALETTE[bgIndex].name,
+      scene: scene,
       imprints: imprints.length,
     };
+  },
+
+  // 场景：main / sand / kaleido / catch
+  enterSpace(name) {
+    if (name === "main") {
+      exitSpace();
+      return true;
+    }
+    const sp = specials.find((s) => s.def.space === name);
+    if (!sp) return false;
+    enterSpace(sp);
+    return true;
+  },
+
+  exitSpace() {
+    exitSpace();
+  },
+
+  getScene() {
+    return scene;
   },
 
   // 形状：直接指定（circle / star / crescent / hexagon / clover）
@@ -917,6 +1000,7 @@ const LightChaser = {
     currentShape = name;
     cloverActive = name === "clover";
     bgTarget = (cloverActive ? CLOVER_BG : BG_PALETTE[bgIndex].c).slice();
+    Music.play(currentMood());
     return true;
   },
 
@@ -1046,77 +1130,550 @@ function waitForVideo(maxMs = 6000) {
 }
 
 // ============================================================
-//  碎片
+//  主场景：漂浮的、不规则的多色几何图形
+//  被光斑照到会变亮、微微放大
 // ============================================================
-function initFragments() {
-  fragments = [];
-  for (let i = 0; i < FRAG_COUNT; i++) {
-    fragments.push({
-      x: random(width),
-      y: random(height),
-      vx: random(-0.28, 0.28),
-      vy: random(-0.28, 0.28),
-      size: random(1.2, 4.2),
-      baseAlpha: random(140, 255),
-      phase: random(TWO_PI),
-      tint: random(-1, 1),
-    });
+const OBJ_COUNT = 44;
+const OBJ_COLORS = [
+  [214, 178, 120], // 沙金
+  [126, 186, 180], // 青
+  [178, 154, 208], // 紫
+  [216, 164, 130], // 陶土
+  [138, 168, 216], // 石板蓝
+  [170, 196, 140], // 苔
+  [214, 150, 164], // 藕
+];
+let objects = [];
+
+function initObjects() {
+  objects = [];
+  for (let i = 0; i < OBJ_COUNT; i++) objects.push(makeObject(true));
+}
+
+function makeObject(spread) {
+  const n = Math.floor(random(5, 8));
+  const radii = [];
+  for (let i = 0; i < n; i++) radii.push(random(0.62, 1.18));
+  return {
+    x: random(width),
+    y: random(height),
+    vx: random(-0.22, 0.22),
+    vy: random(-0.18, 0.18),
+    r: random(9, 30),
+    rot: random(TWO_PI),
+    spin: random(-0.004, 0.004),
+    radii,
+    color: OBJ_COLORS[Math.floor(random(OBJ_COLORS.length))],
+    phase: random(TWO_PI),
+    depth: random(0.55, 1),
+  };
+}
+
+function drawPolygon(cx, cy, R, rot, radii, rgb, alpha) {
+  fill(rgb[0], rgb[1], rgb[2], alpha);
+  beginShape();
+  for (let i = 0; i < radii.length; i++) {
+    const a = rot + (i / radii.length) * TWO_PI;
+    vertex(cx + Math.cos(a) * R * radii[i], cy + Math.sin(a) * R * radii[i]);
+  }
+  endShape(CLOSE);
+}
+
+function drawObjects() {
+  noStroke();
+  const r2 = lightRadius * lightRadius;
+  const on = lightPower;
+
+  for (let i = 0; i < objects.length; i++) {
+    const o = objects[i];
+
+    o.x += o.vx;
+    o.y += o.vy;
+    o.rot += o.spin;
+    if (o.x < -40) o.x += width + 80;
+    if (o.x > width + 40) o.x -= width + 80;
+    if (o.y < -40) o.y += height + 80;
+    if (o.y > height + 40) o.y -= height + 80;
+
+    const dx = o.x - lightX;
+    const dy = o.y - lightY;
+    const d2 = dx * dx + dy * dy;
+    const glow = d2 < r2 ? Math.pow(1 - Math.sqrt(d2) / lightRadius, 1.6) : 0;
+
+    const baseA = (30 + 62 * glow) * lerp(0.55, 1, on) * o.depth;
+    if (baseA < 1) continue;
+
+    // 被照到时颜色往暖白靠一点
+    const cr = lerp(o.color[0], 255, glow * 0.55);
+    const cg = lerp(o.color[1], 244, glow * 0.55);
+    const cb = lerp(o.color[2], 214, glow * 0.55);
+
+    drawPolygon(o.x, o.y, o.r * (1 + glow * 0.22), o.rot, o.radii, [cr, cg, cb], baseA);
+
+    // 光晕里再加一圈更淡的外扩，像被点亮了
+    if (glow > 0.35) {
+      drawPolygon(
+        o.x, o.y, o.r * (1.7 + glow * 0.4), o.rot, o.radii,
+        [cr, cg, cb], baseA * 0.22
+      );
+    }
   }
 }
 
-function drawFragments() {
-  noStroke();
+// ============================================================
+//  三个特殊图形：光斑照到 + 比耶 → 进入对应的互动空间
+// ============================================================
+const SPECIAL_DEFS = [
+  {
+    key: "sand", title: "流沙", space: "sand",
+    color: [206, 170, 110], bg: [26, 20, 14], shape: "hexagon",
+  },
+  {
+    key: "kaleido", title: "万花筒", space: "kaleido",
+    color: [126, 172, 168], bg: [10, 23, 24], shape: "star",
+  },
+  {
+    key: "catch", title: "抓光点", space: "catch",
+    color: [168, 144, 192], bg: [19, 15, 27], shape: "circle",
+  },
+];
 
-  const r = lightRadius;
-  const r2 = r * r;
-  const t = frameCount * 0.045;
-  const on = lightPower;
+let specials = [];
+let hoveredSpecial = null;
+let lastHoverKey = "";
 
-  for (let i = 0; i < fragments.length; i++) {
-    const f = fragments[i];
+function initSpecials() {
+  specials = SPECIAL_DEFS.map((def, i) => ({
+    def,
+    x: width * (0.22 + i * 0.28),
+    y: height * (i === 1 ? 0.66 : 0.3),
+    vx: random(-0.12, 0.12),
+    vy: random(-0.08, 0.08),
+    r: 54,
+    rot: random(TWO_PI),
+    spin: random(-0.002, 0.002),
+    phase: random(TWO_PI),
+  }));
+}
 
-    f.x += f.vx;
-    f.y += f.vy;
-    if (f.x < -20) f.x += width + 40;
-    if (f.x > width + 20) f.x -= width + 40;
-    if (f.y < -20) f.y += height + 40;
-    if (f.y > height + 20) f.y -= height + 40;
+function updateSpecials() {
+  hoveredSpecial = null;
 
-    const dx = f.x - lightX;
-    const dy = f.y - lightY;
-    const d2 = dx * dx + dy * dy;
+  for (let i = 0; i < specials.length; i++) {
+    const sp = specials[i];
+    sp.x += sp.vx;
+    sp.y += sp.vy;
+    sp.rot += sp.spin;
 
-    if (d2 > r2) {
-      // ---- 光斑外：暗色，随开/关灯极轻微过渡 ----
-      const a = lerp(10, 32, on);
-      if (cloverActive) fill(150, 168, 70, a * 1.1);
-      else fill(96, 94, 86, a);
-      circle(f.x, f.y, f.size);
-      continue;
+    if (sp.x < sp.r * 1.6 || sp.x > width - sp.r * 1.6) sp.vx *= -1;
+    if (sp.y < sp.r * 1.6 || sp.y > height - sp.r * 1.6) sp.vy *= -1;
+
+    const d = Math.hypot(sp.x - lightX, sp.y - lightY);
+    if (d < lightRadius * 0.75 + sp.r) hoveredSpecial = sp;
+  }
+
+  if (hoveredSpecial) {
+    if (hoveredSpecial.def.key !== lastHoverKey) {
+      lastHoverKey = hoveredSpecial.def.key;
+      toast("比耶进入「" + hoveredSpecial.def.title + "」");
     }
+  } else {
+    lastHoverKey = "";
+  }
+}
 
-    const d = Math.sqrt(d2) / r;
-    const falloff = 1 - d;
-    const soft = falloff * falloff;
+function drawSpecial(sp, hover, t) {
+  const def = sp.def;
+  const pulse = 1 + Math.sin(t * 1.3 + sp.phase) * 0.04;
+  const R = sp.r * pulse;
 
-    const twinkle = 0.72 + 0.28 * Math.sin(t + f.phase + d * 3.0);
-    const alpha = f.baseAlpha * soft * twinkle * on;
-    if (alpha < 1) continue;
+  // 外圈柔光（只铺两层，避免变成一个大光球）
+  noStroke();
+  for (let i = 0; i < 2; i++) {
+    const rr = R * (1.55 - i * 0.32);
+    fill(def.color[0], def.color[1], def.color[2], hover ? 12 : 8);
+    circle(sp.x, sp.y, rr * 2);
+  }
 
-    const s = f.size * (1 + soft * 0.8);
-    // 色温：中心偏暖白、边缘偏琥珀；四叶草彩蛋时整片换成嫩黄
-    const cr = cloverActive ? 236 : 255;
-    const cg = (cloverActive ? lerp(238, 250, soft) : lerp(232, 250, soft)) + f.tint * 4;
-    const cb = cloverActive ? lerp(136, 186, soft) : lerp(186, 234, soft);
+  // 环上的小点，提示"这是可以进去的"
+  push();
+  translate(sp.x, sp.y);
+  rotate(sp.rot + t * 0.25);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * TWO_PI;
+    fill(def.color[0], def.color[1], def.color[2], hover ? 190 : 95);
+    circle(Math.cos(a) * R * 1.4, Math.sin(a) * R * 1.4, hover ? 3.2 : 2);
+  }
+  pop();
 
-    fill(cr, cg, cb, alpha);
-    circle(f.x, f.y, s);
+  // 本体
+  const bodyA = hover ? 90 : 55;
+  drawShape(def.shape, sp.x, sp.y, R, def.color, bodyA);
+  drawShape(def.shape, sp.x, sp.y, R * 0.5, def.color.map((v) => Math.min(255, v + 45)), bodyA * 0.9);
+}
 
-    if (s > 3.2 && soft > 0.6) {
-      fill(cr, cg, cb, alpha * 0.1);
-      circle(f.x, f.y, s * 3.2);
+function drawSpecialShapes(t) {
+  for (let i = 0; i < specials.length; i++) {
+    drawSpecial(specials[i], specials[i] === hoveredSpecial, t);
+  }
+}
+
+// 悬停提示（画在 ADD 混合之外，保证文字颜色正常）
+function drawSpecialHint(t) {
+  if (!hoveredSpecial) return;
+  push();
+  noStroke();
+  textAlign(CENTER, CENTER);
+  textSize(12);
+  fill(255, 236, 190, 190 + 40 * Math.sin(t * 4));
+  text("比耶进入", hoveredSpecial.x, hoveredSpecial.y + hoveredSpecial.r * 2.1);
+  pop();
+}
+
+
+// ============================================================
+//  场景管理：主界面 ⇄ 三个互动空间
+// ============================================================
+const SCENE_LABELS = { main: "主界面", sand: "流沙", kaleido: "万花筒", catch: "抓光点" };
+
+let scene = "main";
+let transition = null;
+
+function currentMood() {
+  if (scene !== "main") return scene;
+  return cloverActive ? "clover" : "main";
+}
+
+function enterSpace(sp) {
+  if (transition || scene !== "main" || !sp) return;
+  transition = { dir: "in", sp, t0: performance.now(), dur: 950 };
+  Music.play(sp.def.space);
+}
+
+function exitSpace() {
+  if (transition || scene === "main") return;
+  transition = {
+    dir: "out",
+    bg: bgTarget.slice(),
+    t0: performance.now(),
+    dur: 650,
+  };
+}
+
+function updateTransition() {
+  const tr = transition;
+  const t = (performance.now() - tr.t0) / tr.dur;
+  if (t < 1) return;
+
+  if (tr.dir === "in") {
+    scene = tr.sp.def.space;
+    bgTarget = tr.sp.def.bg.slice();
+    initSceneState(scene);
+    Music.play(scene);
+  } else {
+    scene = "main";
+    bgTarget = (cloverActive ? CLOVER_BG : BG_PALETTE[bgIndex].c).slice();
+    Music.play(currentMood());
+  }
+  transition = null;
+}
+
+function initSceneState(name) {
+  if (name === "sand") initSand();
+  else if (name === "kaleido") initKaleido();
+  else if (name === "catch") initCatchGame();
+}
+
+function drawTransition() {
+  if (!transition) return;
+  const tr = transition;
+  const t = constrain((performance.now() - tr.t0) / tr.dur, 0, 1);
+  const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+  if (tr.dir === "in") {
+    // 特殊图形放大，直到把整个画面盖住
+    const sp = tr.sp;
+    const R = sp.r * lerp(1, 26, e);
+    drawShape(sp.def.shape, sp.x, sp.y, R, sp.def.bg, 255);
+  } else {
+    // 退出：整屏淡出回主界面
+    noStroke();
+    fill(tr.bg[0], tr.bg[1], tr.bg[2], 255 * (1 - e));
+    rect(0, 0, width, height);
+  }
+}
+
+// ------------------------------------------------------------
+//  空间一：流沙 —— 手经过的地方把沙粒推开
+// ------------------------------------------------------------
+let grains = [];
+
+function initSand() {
+  grains = [];
+  // 均匀铺一层"沙床"，每粒沙有自己的家，被拨开后会被拉回去
+  const step = 26;
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      const hx = x + random(-6, 6);
+      const hy = y + random(-6, 6);
+      grains.push({
+        hx, hy,
+        x: hx, y: hy,
+        vx: 0,
+        vy: 0,
+        s: random(0.9, 2.2),
+        tone: random(1),
+      });
     }
   }
+}
+
+function drawSandScene(dt) {
+  const hx = lightX;
+  const hy = lightY;
+  const R = Math.max(170, lightRadius * 1.6);
+  const R2 = R * R;
+  // 每秒 60 帧归一化，速度单位是"像素/帧"
+  const k = dt * 60;
+
+  noStroke();
+  for (let i = 0; i < grains.length; i++) {
+    const g = grains[i];
+    const dx = g.x - hx;
+    const dy = g.y - hy;
+    const d2 = dx * dx + dy * dy;
+
+    // 回家：弹簧一样把它拉回原位，手离开后沙面自己铺平
+    g.vx += (g.hx - g.x) * 0.012 * k;
+    g.vy += (g.hy - g.y) * 0.012 * k;
+
+    // 手附近：往外推 + 绕着手旋转，形成流沙的漩涡
+    if (d2 < R2) {
+      const d = Math.sqrt(d2) + 0.001;
+      const falloff = 1 - d / R;
+      const ux = dx / d;
+      const uy = dy / d;
+      g.vx += (ux * 0.10 - uy * 0.42) * falloff * k;
+      g.vy += (uy * 0.10 + ux * 0.42) * falloff * k;
+    }
+
+    g.vx *= 1 - 0.07 * k;
+    g.vy *= 1 - 0.07 * k;
+
+    // 限速：不然会被弹到屏幕外，拖尾也会长得离谱
+    const vmag = Math.hypot(g.vx, g.vy);
+    if (vmag > 5) {
+      g.vx *= 5 / vmag;
+      g.vy *= 5 / vmag;
+    }
+
+    g.x += g.vx * k;
+    g.y += g.vy * k;
+
+    if (g.x < -8) g.x += width + 16;
+    if (g.x > width + 8) g.x -= width + 16;
+    if (g.y < -8) g.y += height + 16;
+    if (g.y > height + 8) g.y -= height + 16;
+
+    const sp = Math.min(1, Math.hypot(g.vx, g.vy) / 2.4);
+    const a = 50 + sp * 160;
+    const cr = lerp(208, 252, g.tone);
+    const cg2 = lerp(174, 224, g.tone);
+    const cb2 = lerp(118, 168, g.tone);
+
+    // 动得快的沙粒拉一条短短的拖尾，看起来是"流"而不是"点"
+    if (vmag > 0.9) {
+      const sl = Math.min(12, vmag * 2.2);
+      stroke(cr, cg2, cb2, a * 0.4);
+      strokeWeight(g.s * 1.05);
+      line(g.x, g.y, g.x - (g.vx / vmag) * sl, g.y - (g.vy / vmag) * sl);
+      noStroke();
+    }
+    fill(cr, cg2, cb2, a);
+    circle(g.x, g.y, g.s + sp * 1.6);
+  }
+
+  // 手的位置：一圈暖光，方便看清自己的手
+  for (let i = 3; i >= 1; i--) {
+    fill(232, 198, 140, 7 * i);
+    circle(hx, hy, 72 * i);
+  }
+}
+
+// ------------------------------------------------------------
+//  空间二：万花筒 —— 手的轨迹被镜像成 10 个花瓣
+// ------------------------------------------------------------
+let kaleidoTrail = [];
+let kaleidoRot = 0;
+
+function initKaleido() {
+  kaleidoTrail = [];
+  kaleidoRot = 0;
+}
+
+function drawKaleidoScene(dt) {
+  const cx = width / 2;
+  const cy = height / 2;
+  const now = performance.now();
+  kaleidoRot += dt * 0.12;
+
+  const last = kaleidoTrail[kaleidoTrail.length - 1];
+  if (!last || Math.hypot(lightX - last.x, lightY - last.y) > 4) {
+    kaleidoTrail.push({ x: lightX, y: lightY, t: now });
+    if (kaleidoTrail.length > 80) kaleidoTrail.shift();
+  }
+  while (kaleidoTrail.length && now - kaleidoTrail[0].t > 5000) kaleidoTrail.shift();
+
+  const pal = [
+    [126, 172, 168],
+    [168, 144, 192],
+    [206, 170, 110],
+    [150, 186, 190],
+    [196, 160, 176],
+  ];
+  const SECT = 10;
+
+  push();
+  translate(cx, cy);
+  blendMode(ADD);
+
+  for (let s = 0; s < SECT; s++) {
+    push();
+    rotate(kaleidoRot + (s / SECT) * TWO_PI);
+    if (s % 2 === 1) scale(1, -1);
+
+    const col = pal[s % pal.length];
+    for (let i = 1; i < kaleidoTrail.length; i++) {
+      const a0 = kaleidoTrail[i - 1];
+      const a1 = kaleidoTrail[i];
+      const age = (now - a1.t) / 5000;
+      stroke(col[0], col[1], col[2], 95 * (1 - age));
+      strokeWeight(2.2);
+      line(a0.x - cx, a0.y - cy, a1.x - cx, a1.y - cy);
+    }
+    pop();
+  }
+
+  // 中心的放射花
+  const t = now / 1000;
+  for (let ring = 1; ring <= 3; ring++) {
+    const rr = 42 + ring * 56 + Math.sin(t * 0.8 + ring) * 10;
+    for (let s = 0; s < 12; s++) {
+      const a = kaleidoRot * (ring % 2 ? 1 : -1) + (s / 12) * TWO_PI;
+      const col = pal[(s + ring) % pal.length];
+      stroke(col[0], col[1], col[2], 55);
+      strokeWeight(1.3);
+      line(
+        Math.cos(a) * rr * 0.72, Math.sin(a) * rr * 0.72,
+        Math.cos(a) * rr, Math.sin(a) * rr
+      );
+    }
+  }
+
+  blendMode(BLEND);
+  pop();
+
+  for (let i = 3; i >= 1; i--) {
+    fill(150, 202, 198, 7 * i);
+    circle(lightX, lightY, 52 * i);
+  }
+}
+
+// ------------------------------------------------------------
+//  空间三：抓光点 —— 手停上去 180ms 就算抓住
+// ------------------------------------------------------------
+let targets = [];
+let catchScore = 0;
+let catchBursts = [];
+let catchHeld = null;
+
+function initCatchGame() {
+  targets = [];
+  catchBursts = [];
+  catchHeld = null;
+  catchScore = 0;
+  spawnTarget();
+  spawnTarget();
+}
+
+function spawnTarget() {
+  let x = width / 2;
+  let y = height / 2;
+  for (let k = 0; k < 30; k++) {
+    x = random(width * 0.12, width * 0.88);
+    y = random(height * 0.16, height * 0.84);
+    let ok = true;
+    for (let i = 0; i < targets.length; i++) {
+      if (Math.hypot(targets[i].x - x, targets[i].y - y) < 170) ok = false;
+    }
+    if (ok) break;
+  }
+  targets.push({ x, y, r: random(34, 46), born: performance.now(), phase: random(TWO_PI) });
+}
+
+function drawCatchScene(dt) {
+  const now = performance.now();
+
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const t = targets[i];
+    const d = Math.hypot(t.x - lightX, t.y - lightY);
+    if (d < t.r + 30) {
+      if (!catchHeld || catchHeld.target !== t) {
+        catchHeld = { target: t, since: now };
+      } else if (now - catchHeld.since > 180) {
+        catchBursts.push({ x: t.x, y: t.y, r: t.r, born: now });
+        targets.splice(i, 1);
+        catchScore++;
+        catchHeld = null;
+        spawnTarget();
+      }
+    }
+  }
+
+  noStroke();
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    const pulse = 0.5 + 0.5 * Math.sin(now / 320 + t.phase);
+    const near = Math.hypot(t.x - lightX, t.y - lightY) < t.r + 30;
+
+    for (let k = 3; k >= 1; k--) {
+      fill(196, 176, 238, (near ? 22 : 12) * k * (0.6 + pulse * 0.6));
+      circle(t.x, t.y, t.r * (k + 1) * 0.9);
+    }
+    noFill();
+    stroke(226, 212, 250, near ? 230 : 150);
+    strokeWeight(1.6 + pulse);
+    circle(t.x, t.y, t.r * (1.35 + pulse * 0.12));
+    noStroke();
+    fill(238, 228, 255, near ? 255 : 200);
+    circle(t.x, t.y, t.r * (0.34 + pulse * 0.1));
+  }
+
+  for (let i = catchBursts.length - 1; i >= 0; i--) {
+    const b = catchBursts[i];
+    const k = (now - b.born) / 650;
+    if (k >= 1) {
+      catchBursts.splice(i, 1);
+      continue;
+    }
+    noFill();
+    stroke(224, 210, 252, 210 * (1 - k));
+    strokeWeight(2);
+    circle(b.x, b.y, b.r * 2 * (1 + k * 2.4));
+    noStroke();
+  }
+
+  for (let k = 3; k >= 1; k--) {
+    fill(202, 192, 242, 7 * k);
+    circle(lightX, lightY, 48 * k);
+  }
+
+  push();
+  textAlign(CENTER, TOP);
+  textSize(15);
+  fill(238, 232, 252, 215);
+  text("抓住 " + catchScore, width / 2, 24);
+  pop();
 }
 
 // ============================================================
@@ -1329,6 +1886,7 @@ function switchShape(force) {
   currentShape = next;
   cloverActive = currentShape === "clover";
   bgTarget = (cloverActive ? CLOVER_BG : BG_PALETTE[bgIndex].c).slice();
+  Music.play(currentMood());
 
   toast(
     cloverActive
@@ -1372,7 +1930,7 @@ function drawVignette() {
 
 function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
-  initFragments();
+  initObjects(); initSpecials();
   lightX = targetX = width / 2;
   lightY = targetY = height / 2;
 }
