@@ -572,6 +572,12 @@ function updateFromLandmarks(lm) {
 
 // 横扫识别（备用）：看最近 380ms 内手腕在横向上的位移
 function trackSwipe(nx) {
+  // 横扫只用来切主界面背景；在互动空间里它会和"擦沙"打架
+  if (scene !== "main") {
+    swipeSamples.length = 0;
+    return;
+  }
+
   const now = performance.now();
   swipeSamples.push({ x: nx, t: now });
   while (swipeSamples.length > 2 && now - swipeSamples[0].t > 380) swipeSamples.shift();
