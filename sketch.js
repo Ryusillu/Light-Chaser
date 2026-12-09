@@ -2512,6 +2512,10 @@ function wireSettingsUI() {
     unlocked.sand = false;
     unlocked.light = false;
     unlocked.forest = false;
+    unlocked.water = false;
+    unlocked.sound = false;
+    unlocked.stone = false;
+    unlocked.cloud = false;
     finaleShown = false;
     saveProgress();
     Sfx.play("click");
