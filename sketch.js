@@ -124,7 +124,7 @@ const EASE_RADIUS = 0.2;
 const EASE_POWER = 0.12;
 
 // ---- 半径范围 ----
-const RADIUS_MIN = 60;
+const RADIUS_MIN = 80;
 const RADIUS_MAX = 380;
 const RADIUS_STEP = 22;
 const RADIUS_DEFAULT = 150;
@@ -679,15 +679,25 @@ function draw() {
     updateTrail();
     updateSpecials();
 
-    blendMode(ADD);
-    drawImprints();
+    // 先把整个场景画出来（图形本身是亮的、有颜色的）
     drawObjects();
     drawSpecialShapes(t);
+
+    // 光斑的暖光叠在场景上
+    blendMode(ADD);
     if (lightPower > 0.01) drawLight(lightPower);
     blendMode(BLEND);
 
+    // 关键：盖一层"黑幕"，只在光斑处挖一个柔和的洞
+    // 没照到的地方就只剩纯背景色，图形藏在黑暗里
+    drawMaskOverlay();
+
+    // 光痕画在遮罩之上，所以留在黑暗里也能看见
+    blendMode(ADD);
+    drawImprints();
+    blendMode(BLEND);
+
     drawSpecialHint(t);
-    drawVignette();
   } else if (scene === "sand") {
     drawSandScene(dt);
     drawVignette();
@@ -1200,7 +1210,7 @@ function drawObjects() {
     const d2 = dx * dx + dy * dy;
     const glow = d2 < r2 ? Math.pow(1 - Math.sqrt(d2) / lightRadius, 1.6) : 0;
 
-    const baseA = (30 + 62 * glow) * lerp(0.55, 1, on) * o.depth;
+    const baseA = (105 + 95 * glow) * lerp(0.6, 1, on) * o.depth;
     if (baseA < 1) continue;
 
     // 被照到时颜色往暖白靠一点
@@ -1267,6 +1277,9 @@ function updateSpecials() {
 
     if (sp.x < sp.r * 1.6 || sp.x > width - sp.r * 1.6) sp.vx *= -1;
     if (sp.y < sp.r * 1.6 || sp.y > height - sp.r * 1.6) sp.vy *= -1;
+
+    // 灯没开 / 还没照亮时不算"照到"
+    if (lightPower < 0.15) continue;
 
     const d = Math.hypot(sp.x - lightX, sp.y - lightY);
     if (d < lightRadius * 0.75 + sp.r) hoveredSpecial = sp;
@@ -1677,9 +1690,62 @@ function drawCatchScene(dt) {
 }
 
 // ============================================================
-//  光斑形状：多边形采样
-//  统一用「半径 + 中心」描述，方便同一套光晕分层复用
+//  手电筒遮罩
+//  整块画布盖一层"纯背景色"，只在光斑位置用径向渐变挖一个软边洞，
+//  于是没照到的地方什么都看不见，照到才显形。
 // ============================================================
+let maskG = null;
+
+function ensureMask() {
+  if (!maskG || maskG.width !== width || maskG.height !== height) {
+    maskG = createGraphics(width, height);
+    maskG.pixelDensity(1);
+    maskG.noStroke();
+  }
+}
+
+function drawMaskOverlay() {
+  ensureMask();
+  const ctx = maskG.drawingContext;
+  const w = maskG.width;
+  const h = maskG.height;
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle =
+    "rgb(" +
+    Math.round(bgCurrent[0]) + "," +
+    Math.round(bgCurrent[1]) + "," +
+    Math.round(bgCurrent[2]) + ")";
+  ctx.fillRect(0, 0, w, h);
+
+  const power = constrain(lightPower, 0, 1);
+  if (power > 0.01) {
+    const lr = Math.max(40, lightRadius * 1.22);
+
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.globalAlpha = power;
+
+    const grad = ctx.createRadialGradient(lightX, lightY, lr * 0.25, lightX, lightY, lr);
+    grad.addColorStop(0, "rgba(0,0,0,1)");
+    grad.addColorStop(0.66, "rgba(0,0,0,0.98)");
+    grad.addColorStop(0.86, "rgba(0,0,0,0.6)");
+    grad.addColorStop(0.95, "rgba(0,0,0,0.2)");
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(lightX, lightY, lr, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+
+  image(maskG, 0, 0, width, height);
+}
+
 function starPoints(R, cx, cy) {
   const pts = [];
   const spikes = 5;
@@ -1789,8 +1855,8 @@ function drawLight(power) {
   if (currentShape === "circle") {
     for (let i = 0; i < CIRCLE_LAYERS.length; i++) {
       const L = CIRCLE_LAYERS[i];
-      fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power);
-      ellipse(lightX, lightY, lightRadius * L.k * 2);
+      fill(L.rgb[0], L.rgb[1], L.rgb[2], L.a * power * 0.3);
+      ellipse(lightX, lightY, lightRadius * L.k * 1.6);
     }
     return;
   }
