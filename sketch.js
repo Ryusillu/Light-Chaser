@@ -1957,106 +1957,211 @@ function drawTransition() {
 }
 
 // ------------------------------------------------------------
-//  空间一：流沙 —— 手经过的地方把沙粒推开
 // ------------------------------------------------------------
-let grains = [];
+//  空间一：流沙 —— 一层细沙盖在壁画上，用手左右抹开才看得清
+// ------------------------------------------------------------
+let sandLayer = null;      // 沙子图层（可以擦除）
+let sandMural = null;      // 压在下层的壁画
+let sandGrid = null;       // 记录哪些格子已经被抹开
+let sandGridCols = 0;
+let sandGridRows = 0;
+let sandProgress = 0;
+let sandLastWipeX = null;
+let sandLastWipeY = null;
 
-function initSand() {
-  grains = [];
-  resetSandStrokes();
-  // 均匀铺一层"沙床"，每粒沙有自己的家，被拨开后会被拉回去
-  const step = settings.perf ? 34 : 26;
-  for (let y = 0; y < height; y += step) {
-    for (let x = 0; x < width; x += step) {
-      const hx = x + random(-6, 6);
-      const hy = y + random(-6, 6);
-      grains.push({
-        hx, hy,
-        x: hx, y: hy,
-        vx: 0,
-        vy: 0,
-        s: random(0.9, 2.2),
-        tone: random(1),
-      });
+function paintSandTexture(g) {
+  g.noStroke();
+  g.background(184, 144, 94);
+
+  // 大尺度的明暗，沙丘的起伏感
+  for (let i = 0; i < 1400; i++) {
+    const t = random(1);
+    g.fill(lerp(150, 214, t), lerp(114, 174, t), lerp(66, 118, t), random(8, 22));
+    g.ellipse(random(width), random(height), random(60, 220), random(30, 120));
+  }
+
+  // 被风堆出来的沙垄
+  g.noFill();
+  for (let i = 0; i < 120; i++) {
+    const y0 = random(height);
+    const amp = random(6, 20);
+    const freq = random(0.004, 0.012);
+    const light = random(1) > 0.5;
+    g.stroke(light ? 226 : 128, light ? 184 : 92, light ? 128 : 54, random(18, 42));
+    g.strokeWeight(random(1.5, 4));
+    g.beginShape();
+    for (let x = -20; x <= width + 20; x += 18) {
+      g.vertex(x, y0 + Math.sin(x * freq + i * 0.7) * amp + Math.sin(x * 0.05 + i) * 1.5);
     }
+    g.endShape();
+  }
+
+  // 沙团：一小片一小片的颗粒聚在一起
+  for (let i = 0; i < 2600; i++) {
+    const cx = random(width);
+    const cy = random(height);
+    const n = Math.floor(random(6, 26));
+    const bright = random(1) > 0.45;
+    for (let k = 0; k < n; k++) {
+      const t = random(1);
+      g.fill(
+        bright ? lerp(210, 246, t) : lerp(122, 168, t),
+        bright ? lerp(168, 208, t) : lerp(92, 132, t),
+        bright ? lerp(110, 152, t) : lerp(52, 92, t),
+        random(70, 170)
+      );
+      g.circle(
+        cx + random(-12, 12),
+        cy + random(-8, 8),
+        random(0.8, 2.4)
+      );
+    }
+  }
+
+  // 零散的粗颗粒
+  for (let i = 0; i < 1800; i++) {
+    const t = random(1);
+    g.fill(lerp(96, 236, t), lerp(74, 196, t), lerp(44, 140, t), random(90, 220));
+    g.circle(random(width), random(height), random(1.6, 3.2));
+  }
+
+  // 极细的沙尘，整体提一点空气感
+  for (let i = 0; i < 9000; i++) {
+    g.fill(240, 206, 156, random(10, 40));
+    g.circle(random(width), random(height), random(0.6, 1.2));
+  }
+}
+function initSand() {
+  resetSandStrokes();
+  sandProgress = 0;
+  sandLastWipeX = null;
+  sandLastWipeY = null;
+
+  sandLayer = createGraphics(width, height);
+  paintSandTexture(sandLayer);
+
+  sandGridCols = 44;
+  sandGridRows = 26;
+  sandGrid = new Uint8Array(sandGridCols * sandGridRows);
+
+  sandMural = storyImages.sand || null;
+}
+
+function markSandCell(x, y, r) {
+  const cx = Math.floor((x / width) * sandGridCols);
+  const cy = Math.floor((y / height) * sandGridRows);
+  const spanX = Math.ceil((r / width) * sandGridCols);
+  const spanY = Math.ceil((r / height) * sandGridRows);
+  for (let gy = cy - spanY; gy <= cy + spanY; gy++) {
+    for (let gx = cx - spanX; gx <= cx + spanX; gx++) {
+      if (gx < 0 || gy < 0 || gx >= sandGridCols || gy >= sandGridRows) continue;
+      const px = ((gx + 0.5) / sandGridCols) * width;
+      const py = ((gy + 0.5) / sandGridRows) * height;
+      if (Math.hypot(px - x, py - y) < r) sandGrid[gy * sandGridCols + gx] = 1;
+    }
+  }
+}
+
+function wipeSandAt(x, y, r) {
+  const ctx = sandLayer.drawingContext;
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-out";
+  const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
+  g.addColorStop(0, "rgba(0,0,0,1)");
+  g.addColorStop(0.55, "rgba(0,0,0,0.92)");
+  g.addColorStop(0.82, "rgba(0,0,0,0.45)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  markSandCell(x, y, r * 0.9);
+}
+
+function updateSandReveal() {
+  if (!sandLayer) return;
+
+  if (sandLastWipeX === null) {
+    sandLastWipeX = lightX;
+    sandLastWipeY = lightY;
+    return;
+  }
+
+  const dx = lightX - sandLastWipeX;
+  const dy = lightY - sandLastWipeY;
+  const moved = Math.hypot(dx, dy);
+
+  // 手在动才抹沙；停下时不动
+  if (handPresent && moved > 1.6) {
+    const r = 66 + lightRadius * 0.12;
+    const steps = Math.max(1, Math.ceil(moved / (r * 0.45)));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      wipeSandAt(
+        sandLastWipeX + dx * t,
+        sandLastWipeY + dy * t,
+        r
+      );
+    }
+    sandLastWipeX = lightX;
+    sandLastWipeY = lightY;
+
+    if (moved > 6) Sfx.play("stroke");
+  } else if (!handPresent) {
+    sandLastWipeX = lightX;
+    sandLastWipeY = lightY;
+  }
+
+  let cleared = 0;
+  for (let i = 0; i < sandGrid.length; i++) if (sandGrid[i]) cleared++;
+  sandProgress = cleared / sandGrid.length;
+
+  if (sandProgress >= 0.4 && !unlocked.sand && !story) {
+    openStory("sand", () => {
+      unlocked.sand = true;
+      saveProgress();
+      checkAllUnlocked();
+    });
   }
 }
 
 function drawSandScene(dt) {
-  trackSandStrokes();
+  updateSandReveal();
 
-  const hx = lightX;
-  const hy = lightY;
-  const R = Math.max(170, lightRadius * 1.6);
-  const R2 = R * R;
-  // 每秒 60 帧归一化，速度单位是"像素/帧"
-  const k = dt * 60;
+  // 底下是壁画
+  if (sandMural) {
+    const s = Math.max(width / sandMural.width, height / sandMural.height);
+    image(
+      sandMural,
+      (width - sandMural.width * s) / 2,
+      (height - sandMural.height * s) / 2,
+      sandMural.width * s,
+      sandMural.height * s
+    );
+  } else {
+    background(28, 22, 14);
+  }
 
+  // 壁画压一点暖暗，跟沙面更贴
   noStroke();
-  for (let i = 0; i < grains.length; i++) {
-    const g = grains[i];
-    const dx = g.x - hx;
-    const dy = g.y - hy;
-    const d2 = dx * dx + dy * dy;
+  fill(52, 36, 18, 28);
+  rect(0, 0, width, height);
 
-    // 回家：弹簧一样把它拉回原位，手离开后沙面自己铺平
-    g.vx += (g.hx - g.x) * 0.012 * k;
-    g.vy += (g.hy - g.y) * 0.012 * k;
+  // 上面盖一层沙
+  if (sandLayer) image(sandLayer, 0, 0);
 
-    // 手附近：往外推 + 绕着手旋转，形成流沙的漩涡
-    if (d2 < R2) {
-      const d = Math.sqrt(d2) + 0.001;
-      const falloff = 1 - d / R;
-      const ux = dx / d;
-      const uy = dy / d;
-      g.vx += (ux * 0.10 - uy * 0.42) * falloff * k;
-      g.vy += (uy * 0.10 + ux * 0.42) * falloff * k;
-    }
-
-    g.vx *= 1 - 0.07 * k;
-    g.vy *= 1 - 0.07 * k;
-
-    // 限速：不然会被弹到屏幕外，拖尾也会长得离谱
-    const vmag = Math.hypot(g.vx, g.vy);
-    if (vmag > 5) {
-      g.vx *= 5 / vmag;
-      g.vy *= 5 / vmag;
-    }
-
-    g.x += g.vx * k;
-    g.y += g.vy * k;
-
-    if (g.x < -8) g.x += width + 16;
-    if (g.x > width + 8) g.x -= width + 16;
-    if (g.y < -8) g.y += height + 16;
-    if (g.y > height + 8) g.y -= height + 16;
-
-    const sp = Math.min(1, Math.hypot(g.vx, g.vy) / 2.4);
-    const a = 50 + sp * 160;
-    const cr = lerp(208, 252, g.tone);
-    const cg2 = lerp(174, 224, g.tone);
-    const cb2 = lerp(118, 168, g.tone);
-
-    // 动得快的沙粒拉一条短短的拖尾，看起来是"流"而不是"点"
-    if (vmag > 0.9) {
-      const sl = Math.min(12, vmag * 2.2);
-      stroke(cr, cg2, cb2, a * 0.4);
-      strokeWeight(g.s * 1.05);
-      line(g.x, g.y, g.x - (g.vx / vmag) * sl, g.y - (g.vy / vmag) * sl);
-      noStroke();
-    }
-    fill(cr, cg2, cb2, a);
-    circle(g.x, g.y, g.s + sp * 1.6);
-  }
-
-  // 手的位置：一圈暖光，方便看清自己的手
+  // 手的位置加一点暖光，方便看清抹到哪儿
+  noStroke();
   for (let i = 3; i >= 1; i--) {
-    fill(232, 198, 140, 7 * i);
-    circle(hx, hy, 72 * i);
+    fill(236, 202, 146, 6 * i);
+    circle(lightX, lightY, 58 * i);
   }
-}
 
-// ------------------------------------------------------------
+  drawRealmProgress(sandProgress, "抹开沙子（到 40% 即可）", [214, 178, 116]);
+  drawRealmHint("左右抹开覆盖的沙子 · 露出下面的壁画");
+}
 //  空间二：万花筒 —— 手的轨迹被镜像成 10 个花瓣
 // ------------------------------------------------------------
 let kaleidoTrail = [];
@@ -2280,7 +2385,9 @@ function loadSettings() {
     unlocked.sound = !!p.sound;
     unlocked.stone = !!p.stone;
     unlocked.cloud = !!p.cloud;
-    finaleShown = !!p.finale;
+    // 旧存档里如果记着"已看完结局"，但其实是三个国度时代的规则，
+    // 这里按新规则（七个）重新判定一次，避免新的结局永远不出现
+    finaleShown = !!p.finale && allStoriesUnlocked();
   } catch (e) {
     /* 忽略 */
   }
@@ -2441,10 +2548,20 @@ function drawRealmProgress(p, label, col) {
   pop();
 }
 
+function drawRealmHint(label) {
+  push();
+  textAlign(CENTER, BOTTOM);
+  textSize(12);
+  noStroke();
+  fill(236, 232, 220, 145);
+  text(label, width / 2, height - 42);
+  pop();
+}
+
 // ------------------------------------------------------------
 //  水之国：手掌引流；双手分开 → 水流散开；双手靠拢 → 汇聚
 // ------------------------------------------------------------
-const WATER_COUNT = 230;
+const WATER_COUNT = 170;
 let waterDrops = [];
 let waterProgress = 0;
 
@@ -2455,9 +2572,17 @@ function waterChannelX(y) {
 function initWater() {
   waterDrops = [];
   for (let i = 0; i < WATER_COUNT; i++) {
+    // 出生时避开河道，否则一进来就自动归位了一部分
+    let x = 0;
+    let y = 0;
+    for (let k = 0; k < 12; k++) {
+      x = random(width);
+      y = random(height);
+      if (Math.abs(x - waterChannelX(y)) > 90) break;
+    }
     waterDrops.push({
-      x: random(width),
-      y: random(height),
+      x,
+      y,
       vx: random(-0.3, 0.3),
       vy: random(-0.3, 0.3),
       r: random(1.6, 3.2),
@@ -2468,47 +2593,48 @@ function initWater() {
 }
 
 function updateWater() {
-  const together = hand2Present && handsSpread < width * 0.16;
-  const apart = hand2Present && handsSpread > width * 0.36;
-  const mx = together ? (lightX + hand2X) / 2 : lightX;
-  const my = together ? (lightY + hand2Y) / 2 : lightY;
+  // 伸出一根食指 → 水滴跟着指尖走，把它领进河道
+  const pointing = currentGesture === "Pointing_Up";
   const now = performance.now();
+  const fingerInChannel = Math.abs(lightX - waterChannelX(lightY)) < 74;
 
   for (let i = 0; i < waterDrops.length; i++) {
     const d = waterDrops[i];
     if (d.settled) continue;
 
-    const dx = d.x - mx;
-    const dy = d.y - my;
+    const dx = lightX - d.x;
+    const dy = lightY - d.y;
     const dist = Math.hypot(dx, dy) || 1;
 
-    if (together) {
-      d.vx += (-dx / dist) * 0.1;
-      d.vy += (-dy / dist) * 0.1;
-    } else if (apart) {
-      if (dist < 340) {
-        d.vx += (dx / dist) * 0.13;
-        d.vy += (dy / dist) * 0.13;
+    if (pointing) {
+      // 指尖的吸力：近的拉得紧，远的慢慢靠
+      const reach = 430;
+      if (dist < reach) {
+        const pull = (1 - dist / reach) * 0.95;
+        d.vx += (dx / dist) * pull;
+        d.vy += (dy / dist) * pull;
       }
-    } else if (dist < 230) {
-      const pull = (1 - dist / 230) * 0.5;
-      d.vx += (-dx / dist) * pull;
-      d.vy += (-dy / dist) * pull;
+    } else if (dist < 150) {
+      // 不伸手时，光斑边缘轻轻推开
+      const push = (1 - dist / 150) * 0.12;
+      d.vx -= (dx / dist) * push;
+      d.vy -= (dy / dist) * push;
     }
 
     // 河道的整体流向
-    d.vx += Math.sin(d.y * 0.012 + now / 3200) * 0.025;
+    d.vx += Math.sin(d.y * 0.012 + now / 3200) * 0.03;
 
-    d.vx = constrain(d.vx * 0.94, -7, 7);
-    d.vy = constrain(d.vy * 0.94, -7, 7);
+    d.vx = constrain(d.vx * 0.93, -8, 8);
+    d.vy = constrain(d.vy * 0.93, -8, 8);
     d.x = constrain(d.x + d.vx, 0, width);
     d.y = constrain(d.y + d.vy, 0, height);
 
-    // 进了河道、又慢下来 → 归位
+    // 指尖伸进河道 → 身边的水滴顺势落下
     const cx = waterChannelX(d.y);
-    if (Math.abs(d.x - cx) < 58 && Math.hypot(d.vx, d.vy) < 0.9) {
+    const inChannel = Math.abs(d.x - cx) < 62;
+    if (inChannel && (Math.hypot(d.vx, d.vy) < 0.9 || (pointing && fingerInChannel && dist < 220))) {
       d.settled = true;
-      d.x = cx + random(-32, 32);
+      d.x = cx + random(-34, 34);
       d.vx = 0;
       d.vy = 0;
     }
@@ -2518,7 +2644,7 @@ function updateWater() {
   for (let i = 0; i < waterDrops.length; i++) if (waterDrops[i].settled) settled++;
   waterProgress = settled / waterDrops.length;
 
-  if (waterProgress >= 0.6 && !unlocked.water && !story) {
+  if (waterProgress >= 0.4 && !unlocked.water && !story) {
     openStory("water", () => {
       unlocked.water = true;
       saveProgress();
@@ -2570,7 +2696,8 @@ function drawWaterScene(dt) {
     }
   }
 
-  drawRealmProgress(waterProgress, "水流归道", [120, 180, 230]);
+  drawRealmProgress(waterProgress, "水流归道（到 40% 即可）", [120, 180, 230]);
+  drawRealmHint("伸出一根食指 · 水滴会跟着指尖走 · 把它引进河道");
 }
 
 // ------------------------------------------------------------
@@ -2681,6 +2808,7 @@ function drawSoundScene(dt) {
   }
 
   drawRealmProgress(soundCollected / NOTE_TARGET, "安静的音符   " + soundCollected + "/" + NOTE_TARGET, [214, 180, 120]);
+  drawRealmHint("挥手生出音符 · 握拳驱散噪音 · 碰一碰发亮的音符收集它");
 }
 
 // ------------------------------------------------------------
@@ -2785,6 +2913,7 @@ function drawStoneScene(dt) {
   }
 
   drawRealmProgress(stoneProgress, "大地复原", [170, 156, 140]);
+  drawRealmHint("张开手掌震碎碎石 · 握拳让它们归位");
 }
 
 // ------------------------------------------------------------
@@ -2811,24 +2940,26 @@ function initCloud() {
 }
 
 function updateCloud() {
-  const together = hand2Present && handsSpread < width * 0.18;
-  const mx = together ? (lightX + hand2X) / 2 : lightX;
-  const my = together ? (lightY + hand2Y) / 2 : lightY;
+  // 握拳 → 云团被收拢到手中，聚成一团
+  const fist = currentGesture === "Closed_Fist";
   const now = performance.now();
 
   for (let i = 0; i < cloudPuffs.length; i++) {
     const c = cloudPuffs[i];
 
-    if (together) {
-      const dx = mx - c.x;
-      const dy = my - c.y;
+    if (fist) {
+      const dx = lightX - c.x;
+      const dy = lightY - c.y;
       const d = Math.hypot(dx, dy) || 1;
-      if (d < 460) {
-        c.vx += (dx / d) * 0.24;
-        c.vy += (dy / d) * 0.24;
+      const reach = 700;
+      if (d < reach) {
+        const k = (1 - d / reach) * 1.15;
+        c.vx += (dx / d) * k;
+        c.vy += (dy / d) * k;
       }
-      if (d < 70) c.gathered = true;
+      if (d < 100) c.gathered = true;
     } else {
+      // 手掌只是把云推开、带着飘
       const dx = c.x - lightX;
       const dy = c.y - lightY;
       const d = Math.hypot(dx, dy) || 1;
@@ -2841,8 +2972,8 @@ function updateCloud() {
       c.vy += Math.cos(now / 2400 + c.phase) * 0.01;
     }
 
-    c.vx *= 0.95;
-    c.vy *= 0.95;
+    c.vx *= 0.94;
+    c.vy *= 0.94;
     c.x = constrain(c.x + c.vx, 0, width);
     c.y = constrain(c.y + c.vy, 0, height);
   }
@@ -2875,6 +3006,7 @@ function drawCloudScene(dt) {
   }
 
   drawRealmProgress(cloudProgress, "云雾重聚", [180, 198, 224]);
+  drawRealmHint("手掌推着云走 · 握拳把云收拢成团");
 }
 
 // ============================================================
@@ -3166,13 +3298,14 @@ function drawMainBackground() {
   image(mainBgImage, (width - w) / 2, (height - h) / 2, w, h);
 }
 
-function drawStoryBackdrop() {
+function drawStoryBackdrop(fade) {
+  const a = fade === undefined ? 1 : fade;
   const key = story.key === "finale" ? "intro" : story.key;
   const img = storyImages[key];
 
   if (!img) {
     noStroke();
-    fill(0, 0, 0, 252);
+    fill(0, 0, 0, 252 * a);
     rect(0, 0, width, height);
     return;
   }
@@ -3181,13 +3314,15 @@ function drawStoryBackdrop() {
   const s = Math.max(width / img.width, height / img.height);
   const w = img.width * s;
   const h = img.height * s;
+  tint(255, 255 * a);
   image(img, (width - w) / 2, (height - h) / 2, w, h);
+  noTint();
 
   // 再压一层暗 + 一点暖色，让文字读得清
   noStroke();
-  fill(0, 0, 0, 58);
+  fill(0, 0, 0, 58 * a);
   rect(0, 0, width, height);
-  fill(40, 28, 16, 22);
+  fill(40, 28, 16, 22 * a);
   rect(0, 0, width, height);
 
   drawVignette();
@@ -3216,7 +3351,23 @@ function drawStory() {
   const size = storySize();
   const lastStart = Math.max(0, lines.length - 1) * LINE_MS;
 
-  drawStoryBackdrop();
+  // 从沙之国进来的话：先留着刚才的沙面，让壁画缓缓淡上来
+  const fade = constrain(elapsed / 900, 0, 1);
+  if (fade < 1 && story.key === "sand" && sandLayer) {
+    if (sandMural) {
+      const s = Math.max(width / sandMural.width, height / sandMural.height);
+      image(
+        sandMural,
+        (width - sandMural.width * s) / 2,
+        (height - sandMural.height * s) / 2,
+        sandMural.width * s,
+        sandMural.height * s
+      );
+    }
+    image(sandLayer, 0, 0);
+  }
+
+  drawStoryBackdrop(fade);
 
   // 背景浮尘：像被一束光照着的沙
   const drift = story.key === "sand" ? 1.5 : 0.45;
